@@ -4,7 +4,7 @@ import { useLocation } from 'wouter';
 import { BookOpen, Check, ChevronLeft, MoreHorizontal, PieChart, StickyNote, Trash2, Undo2 } from 'lucide-react';
 import { useSettings } from '../../app/SettingsContext';
 import { useKeyboardInset, useNow, useWakeLock } from '../../lib/hooks';
-import { DEFAULT_LOAD_STEP, isWorkingDone, setsForWeek } from '../../lib/program';
+import { DEFAULT_LOAD_STEP, isWorkingDone } from '../../lib/program';
 import { loadSessionView, type SessionView } from '../../lib/queries';
 import { allWorkingDone, buildRows } from '../../lib/sessionRows';
 import { discardSession, finishSession, setSubstitution, updateSessionNote } from '../../lib/sessionOps';
@@ -51,7 +51,6 @@ function SessionBody({ view }: { view: SessionView }) {
   const [, navigate] = useLocation();
   const { session, day, slots } = view;
   const finished = !!session.finishedAt;
-  const week = session.week;
 
   useWakeLock(!finished);
   const keyboard = useKeyboardInset();
@@ -72,10 +71,8 @@ function SessionBody({ view }: { view: SessionView }) {
   // Start every session with a clean undo history.
   useEffect(() => undoStore.clear(), [session.id]);
 
-  const visibleSlots = useMemo(
-    () => slots.filter((s) => setsForWeek(s.sets, week, settings.extraSets) > 0 || (view.logsBySlot.get(s.id)?.length ?? 0) > 0),
-    [slots, week, settings.extraSets, view.logsBySlot],
-  );
+  // An exercise set to 0 sets is off the list, unless it already has sets logged in this session.
+  const visibleSlots = useMemo(() => slots.filter((s) => s.sets > 0 || (view.logsBySlot.get(s.id)?.length ?? 0) > 0), [slots, view.logsBySlot]);
 
   const keyFor = useCallback((s: Slot) => session.substitutions[s.id] ?? s.exerciseKey, [session.substitutions]);
   const loadStepFor = (key: string) => view.exercises.get(key)?.loadStepKg ?? settings.defaultLoadStepKg ?? DEFAULT_LOAD_STEP;
@@ -83,10 +80,10 @@ function SessionBody({ view }: { view: SessionView }) {
   const isComplete = useCallback(
     (s: Slot) => {
       if (session.skipped.includes(s.id)) return true;
-      const rows = buildRows(view.logsBySlot.get(s.id) ?? [], setsForWeek(s.sets, week, settings.extraSets), view.last.get(keyFor(s)) ?? null, s.repsMin);
+      const rows = buildRows(view.logsBySlot.get(s.id) ?? [], s.sets, null, s.repsMin);
       return allWorkingDone(rows);
     },
-    [session.skipped, view.logsBySlot, view.last, week, settings.extraSets, keyFor],
+    [session.skipped, view.logsBySlot],
   );
 
   const currentId = useMemo(() => (finished ? null : (visibleSlots.find((s) => !isComplete(s))?.id ?? null)), [finished, visibleSlots, isComplete]);
@@ -117,11 +114,11 @@ function SessionBody({ view }: { view: SessionView }) {
     for (const s of visibleSlots) {
       if (session.skipped.includes(s.id)) continue;
       const done = (view.logsBySlot.get(s.id) ?? []).filter(isWorkingDone).length;
-      total += Math.max(done, setsForWeek(s.sets, week, settings.extraSets));
+      total += Math.max(done, s.sets);
     }
     for (const logs of view.orphanLogs.values()) total += logs.filter(isWorkingDone).length;
     return total;
-  }, [visibleSlots, session.skipped, view.logsBySlot, view.orphanLogs, week, settings.extraSets]);
+  }, [visibleSlots, session.skipped, view.logsBySlot, view.orphanLogs]);
   const progress = planned > 0 ? Math.min(1, doneSets / planned) : 0;
   const allDone = !finished && doneSets > 0 && visibleSlots.every(isComplete);
 
@@ -176,7 +173,7 @@ function SessionBody({ view }: { view: SessionView }) {
           <div className="min-w-0 flex-1">
             <h1 className="truncate text-[18px] font-extrabold">{day?.title ?? 'Allenamento'}</h1>
             <p className="truncate text-[13px] text-muted tnum">
-              Settimana {week} · {finished ? capitalize(formatDateLong(session.date)) : `${formatDuration(minutes)} · ${doneSets} serie`}
+              {finished ? capitalize(formatDateLong(session.date)) : `${formatDuration(minutes)} · ${doneSets} serie`}
             </p>
           </div>
           <SyncDot className="px-2" />
@@ -234,9 +231,8 @@ function SessionBody({ view }: { view: SessionView }) {
                 exercise={view.exercises.get(key)}
                 exerciseKey={key}
                 logs={view.logsBySlot.get(s.id) ?? emptyLogs}
-                last={view.last.get(key) ?? null}
-                week={week}
-                planned={setsForWeek(s.sets, week, settings.extraSets)}
+                history={view.history.get(key) ?? emptyHistory}
+                planned={s.sets}
                 restSeconds={s.restSeconds}
                 skipped={session.skipped.includes(s.id)}
                 substitutedFrom={substituted ? s.name : null}
@@ -261,8 +257,7 @@ function SessionBody({ view }: { view: SessionView }) {
             exercise={view.exercises.get(key)}
             exerciseKey={key}
             logs={logs}
-            last={view.last.get(key) ?? null}
-            week={week}
+            history={view.history.get(key) ?? emptyHistory}
             planned={0}
             restSeconds={0}
             skipped={false}
@@ -277,7 +272,7 @@ function SessionBody({ view }: { view: SessionView }) {
           />
         ))}
 
-        {visibleSlots.length === 0 && view.orphanLogs.size === 0 && <EmptyState title="Nessun esercizio questa settimana" text="Aggiungi esercizi al giorno in Programma." />}
+        {visibleSlots.length === 0 && view.orphanLogs.size === 0 && <EmptyState title="Nessun esercizio in questo giorno" text="Aggiungi esercizi al giorno in Programma." />}
       </div>
 
       <div
@@ -334,7 +329,7 @@ function SessionBody({ view }: { view: SessionView }) {
         onConfirm={() => void discard()}
       />
       <NoteSheet open={noteOpen} onClose={() => setNoteOpen(false)} initial={session.note} onSave={(n) => void updateSessionNote(session.id, n)} />
-      <RulesSheet open={rulesOpen} onClose={() => setRulesOpen(false)} week={week} />
+      <RulesSheet open={rulesOpen} onClose={() => setRulesOpen(false)} />
       <ExerciseDetailSheet
         open={!!detailsFor}
         onClose={() => setDetailsFor(null)}
@@ -362,6 +357,7 @@ function SessionBody({ view }: { view: SessionView }) {
 }
 
 const emptyLogs: never[] = [];
+const emptyHistory: never[] = [];
 
 function NoteSheet({ open, onClose, initial, onSave }: { open: boolean; onClose: () => void; initial: string; onSave: (n: string) => void }) {
   const [text, setText] = useState(initial);

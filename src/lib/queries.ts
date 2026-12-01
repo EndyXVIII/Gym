@@ -4,7 +4,7 @@
  */
 import { db } from './db';
 import { SETTINGS_ID } from './ids';
-import { lastPerformance, personalRecords, sessionSortKey, type Performance } from './program';
+import { lastPerformance, personalRecords, recentPerformances, sessionSortKey, type Performance } from './program';
 import { defaultSettings } from './seed';
 import type { Day, Exercise, Session, SetLog, Settings, Slot } from './types';
 
@@ -63,6 +63,9 @@ export async function loadToday(): Promise<TodayData> {
 
 /* ------------------------------------------------------------------ session screen */
 
+/** How many past sessions of an exercise the session screen reads: enough for the stall warning. */
+const HISTORY_DEPTH = 8;
+
 export interface SessionView {
   session: Session;
   day: Day | null;
@@ -72,8 +75,11 @@ export interface SessionView {
   /** Logs of this session that belong to no current slot, by exercise key. */
   orphanLogs: Map<string, SetLog[]>;
   exercises: Map<string, Exercise>;
-  /** "Ultima volta" per exercise key, from sessions before this one. */
-  last: Map<string, Performance | null>;
+  /**
+   * Past sessions per exercise key (any day of the program), newest first, from before this one.
+   * The first one is "l'ultima volta"; the suggestion and the "fermo da 4 sedute" warning read the rest.
+   */
+  history: Map<string, Performance[]>;
   /** Log ids in this session that are personal records. */
   prs: Set<string>;
 }
@@ -113,12 +119,12 @@ export async function loadSessionView(sessionId: string): Promise<SessionView | 
   const sessions = new Map<string, Session>();
   for (const s of sessionRows) if (s && !s.deletedAt) sessions.set(s.id, s);
 
-  const last = new Map<string, Performance | null>();
-  for (const k of keyList) last.set(k, lastPerformance(k, liveHistory, sessions, { excludeSessionId: sessionId, before: session }));
+  const performances = new Map<string, Performance[]>();
+  for (const k of keyList) performances.set(k, recentPerformances(k, liveHistory, sessions, { excludeSessionId: sessionId, before: session, limit: HISTORY_DEPTH }));
   const allPrs = personalRecords(liveHistory, sessions);
   const prs = new Set(logs.filter((l) => allPrs.has(l.id)).map((l) => l.id));
 
-  return { session, day: day ?? null, slots, logsBySlot, orphanLogs, exercises, last, prs };
+  return { session, day: day ?? null, slots, logsBySlot, orphanLogs, exercises, history: performances, prs };
 }
 
 /** "Ultima volta" for a set of exercises, from every session (used on Oggi and in pickers). */

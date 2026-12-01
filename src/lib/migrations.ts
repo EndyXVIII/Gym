@@ -1,20 +1,45 @@
 /**
- * Data fixes for records that already exist on a device (or come from an old backup).
- * Every migration is idempotent: it only touches what still needs fixing, and its
- * edits are normal writes, so they sync like any other change.
+ * Versioned data migrations: they bring records that already exist (on this device, in an
+ * old backup, or coming from an older device through sync) to the current program.
+ *
+ * Rules every migration follows:
+ *  - it only UPDATES program records (slots, days) or adds a missing one. It never deletes
+ *    anything and never touches sessions, set logs or weights;
+ *  - it is idempotent and decides from the data (is this record still in the old shape?),
+ *    not from a flag alone, so running it again, or on a second device, changes nothing;
+ *  - its edits are normal writes (updatedAt + dirty), so they sync like any other change;
+ *  - a value the person changed by hand is left alone.
+ *
+ * To change the program from now on: add a migration at the end of MIGRATIONS (and change
+ * seed.json for fresh installs). Do not edit a migration that has already shipped.
  */
 import { db, getMeta, setMeta } from './db';
-import { SETTINGS_ID } from './ids';
-import { BLOCK_WEEKS, relabel } from './program';
+import { normalizeOrder, relabel } from './program';
 import { write } from './repo';
-import { FORMER_SUPERSET_REST_SECONDS, slotSeedId } from './seed';
-import type { Settings, Slot } from './types';
+import { buildSeed, FORMER_SUPERSET_REST_SECONDS, slotSeedId } from './seed';
+import type { Day, Slot } from './types';
+
+export interface Migration {
+  /** Never changes once shipped: "001-no-supersets". */
+  id: string;
+  title: string;
+  /** Returns how many records it changed. */
+  run(): Promise<number>;
+}
+
+export interface MigrationResult {
+  id: string;
+  changed: number;
+}
+
+const LEDGER = 'migrations';
+
+/* ------------------------------------------------------------------ 001: no supersets */
 
 /**
  * Supersets are gone (a busy gym makes them impractical): every exercise is its own,
  * numbered 1..n in order. An exercise that was the "a" of a pair had no rest ("go
  * straight to b"), so it gets a normal one. Exercises, history and order are untouched.
- * Returns how many slots were changed.
  */
 export async function migrateNoSupersets(): Promise<number> {
   const live = (await db.slots.toArray()).filter((s) => !s.deletedAt);
@@ -46,98 +71,145 @@ export async function migrateNoSupersets(): Promise<number> {
   return fixes.length;
 }
 
-/* ------------------------------------------------------------------ more sets on the upper days */
+/* ------------------------------------------------------------------ 002: fixed program */
 
-export interface SetsChange {
-  dayKey: string;
-  /** The label of the slot in the original sheet ("6a"): its id comes from it, so it never changes. */
-  seedLabel: string;
-  exerciseKey: string;
-  from: { sets: [number, number]; note?: string };
-  to: { sets: [number, number]; note?: string };
+/**
+ * The program has no weeks and no blocks any more: every exercise has one fixed number of
+ * sets. These are the numbers, by the day and the label of the slot in the original sheet
+ * (the id of a slot comes from them, so they never change).
+ *
+ *   Upper A  29: 3 + 4 + 4 + 3 + 5 + 4 + 2 (new) + 4
+ *   Upper B  30: 3 + 4 + 4 + 5 + 3 + 5 + 4 + 2
+ *   Lower A  29: 3 + 4 + 3 + 3 + 4 + 3 + 3 + 3 + 3
+ *   Lower B  28: 3 + 3 + 3 + 4 + 3 + 3 + 3 + 3 + 3
+ */
+export const FIXED_SETS: Record<string, Record<string, number>> = {
+  'upper-a': { '1': 3, '2': 4, '3': 4, '4': 3, '5': 5, '6a': 4, '6c': 2, '6b': 4 },
+  'upper-b': { '1': 3, '2': 4, '3': 4, '4a': 5, '4b': 3, '5a': 5, '5b': 4, '6': 2 },
+  'lower-a': { '1': 3, '2': 4, '3a': 3, '3b': 3, '4a': 4, '4b': 3, '5a': 3, '5b': 3, '6': 3 },
+  'lower-b': { '1': 3, '2': 3, '3': 3, '4a': 4, '4b': 3, '5a': 3, '5b': 3, '6': 3, '7': 3 },
+};
+
+/** The new "Cable pushdown" of Upper A: seed label 6c, right after the overhead extension (6a). */
+export const NEW_PUSHDOWN = { dayKey: 'upper-a', seedLabel: '6c', after: '6a' } as const;
+
+/** Realistic length of each day with the fixed sets, replacing the old estimate if it was never edited. */
+export const MINUTES_002: Record<string, { from: number; to: number }> = {
+  'upper-a': { from: 65, to: 75 },
+  'upper-b': { from: 60, to: 70 },
+  'lower-a': { from: 65, to: 65 },
+  'lower-b': { from: 60, to: 65 },
+};
+
+const FIXED_SETS_BY_ID: Map<string, number> = new Map(
+  Object.entries(FIXED_SETS).flatMap(([dayKey, labels]) => Object.entries(labels).map(([label, n]) => [slotSeedId(dayKey, label), n] as const)),
+);
+
+/** Remove "4th set from Wk 4", "Starts Wk 4"... from a note: there are no weeks any more. */
+export function stripWeekClauses(note: string): string {
+  return note
+    .replace(/;\s*\d(?:st|nd|rd|th)(?: and \d(?:st|nd|rd|th))? sets? from Wk \d+(?:\s*\([^)]*\))?/gi, '')
+    .replace(/\.?\s*Starts Wk \d+/gi, '')
+    .trim();
+}
+
+/** The old `sets: [weeks 1-3, from week 4]` as one number: the seed's fixed value, else the second number. */
+function legacySetsToNumber(id: string, sets: readonly unknown[]): number {
+  const fixed = FIXED_SETS_BY_ID.get(id);
+  if (fixed !== undefined) return fixed;
+  const [first, later] = sets.map((n) => (typeof n === 'number' && Number.isFinite(n) && n >= 0 ? Math.round(n) : 0));
+  return later > 0 ? later : first > 0 ? first : 3;
 }
 
 /**
- * More serie from week 4 (the second number of `sets`) for triceps, biceps, side delts, lats
- * and upper back. Weeks 1-3 are untouched, reps/RIR/rest stay those of the exercise.
- * Max +2 per exercise and +5 per workout; the lower days are not touched.
- *
- * Direct serie per week from week 4, before -> after:
- *   tricipiti 9 -> 12, deltoidi laterali 11 -> 13, dorsali 14 -> 16, alto schiena 6 -> 8, bicipiti 11 -> 12.
- * Check them with `node scripts/count-direct-sets.mjs --before <old seed.json>`.
+ * A slot in the shape before migration 002 (`sets` was a pair, notes spoke of weeks), in the
+ * current shape. Same object back if there is nothing to fix. Used by the migration, by the
+ * backup import and by sync (an older device may still push the old shape).
  */
-export const MORE_UPPER_SETS: SetsChange[] = [
-  // Upper A (+4): overhead triceps first, a set more on the rows and the lateral raise
-  { dayKey: 'upper-a', seedLabel: '3', exerciseKey: 'chest-supported-row', from: { sets: [3, 3] }, to: { sets: [3, 4] } },
-  {
-    dayKey: 'upper-a',
-    seedLabel: '5',
-    exerciseKey: 'cable-lateral-raise',
-    from: { sets: [3, 4], note: 'Keeps tension at the bottom where dumbbells have none; 4th set from Wk 4' },
-    to: { sets: [3, 5], note: 'Keeps tension at the bottom where dumbbells have none; 4th and 5th set from Wk 4' },
-  },
-  { dayKey: 'upper-a', seedLabel: '6a', exerciseKey: 'overhead-cable-triceps-extension', from: { sets: [4, 4] }, to: { sets: [4, 6] } },
-  // Upper B (+4)
-  { dayKey: 'upper-b', seedLabel: '3', exerciseKey: 'seated-cable-row', from: { sets: [3, 3] }, to: { sets: [3, 4] } },
-  {
-    dayKey: 'upper-b',
-    seedLabel: '4a',
-    exerciseKey: 'machine-or-dumbbell-lateral-raise',
-    from: { sets: [3, 4], note: 'Different resistance curve from Upper A; easy to add lengthened partials; 4th set from Wk 4' },
-    to: { sets: [3, 5], note: 'Different resistance curve from Upper A; easy to add lengthened partials; 4th and 5th set from Wk 4' },
-  },
-  { dayKey: 'upper-b', seedLabel: '5a', exerciseKey: 'preacher-curl', from: { sets: [4, 4] }, to: { sets: [4, 5] } },
-  { dayKey: 'upper-b', seedLabel: '5b', exerciseKey: 'overhead-triceps-extension', from: { sets: [3, 3] }, to: { sets: [3, 4] } },
+export function adaptLegacySlot<T extends { id: string; sets: unknown; note?: string }>(slot: T): T {
+  let next = slot;
+  if (Array.isArray(slot.sets)) next = { ...next, sets: legacySetsToNumber(slot.id, slot.sets) };
+  if (typeof next.note === 'string') {
+    const note = stripWeekClauses(next.note);
+    if (note !== next.note) next = { ...next, note };
+  }
+  return next;
+}
+
+/**
+ * Fixed sets, the new Upper A pushdown, realistic day lengths, notes without weeks.
+ * Weights, sessions and set logs stay exactly as they are and keep their slots and ids.
+ */
+export async function migrateFixedProgram(): Promise<number> {
+  let changed = 0;
+
+  // 1. Slots still in the old shape (or with a note about weeks): the same records, new numbers.
+  const slotFixes: Slot[] = [];
+  for (const s of await db.slots.toArray()) {
+    const next = adaptLegacySlot(s);
+    if (next !== s) slotFixes.push(next);
+  }
+  if (slotFixes.length) {
+    await write(async (w) => {
+      for (const s of slotFixes) await w.put('slots', s);
+    });
+    changed += slotFixes.length;
+  }
+
+  // 2. The new pushdown, once, right after the overhead extension. Never again if I deleted it.
+  const day = (await db.days.where('key').equals(NEW_PUSHDOWN.dayKey).toArray()).find((d) => !d.deletedAt);
+  const newId = slotSeedId(NEW_PUSHDOWN.dayKey, NEW_PUSHDOWN.seedLabel);
+  if (day && !(await db.slots.get(newId))) {
+    const record = buildSeed().slots.find((s) => s.id === newId);
+    if (record) {
+      const live = (await db.slots.where('dayKey').equals(day.key).toArray()).filter((s) => !s.deletedAt).sort((a, b) => a.position - b.position);
+      const afterIndex = live.findIndex((s) => s.id === slotSeedId(NEW_PUSHDOWN.dayKey, NEW_PUSHDOWN.after));
+      const ordered = [...live];
+      ordered.splice(afterIndex >= 0 ? afterIndex + 1 : ordered.length, 0, { ...record, position: 0 });
+      await write(async (w) => {
+        for (const s of normalizeOrder(ordered)) {
+          const before = s.id === newId ? undefined : live.find((x) => x.id === s.id);
+          if (!before || before.position !== s.position || before.label !== s.label) await w.put('slots', s);
+        }
+      });
+      changed += 1;
+    }
+  }
+
+  // 3. The estimate of each day, only if it still is the old one.
+  const dayFixes: Day[] = [];
+  for (const d of await db.days.toArray()) {
+    const m = MINUTES_002[d.key];
+    if (m && !d.deletedAt && d.estimatedMinutes === m.from && m.from !== m.to) dayFixes.push({ ...d, estimatedMinutes: m.to });
+  }
+  if (dayFixes.length) {
+    await write(async (w) => {
+      for (const d of dayFixes) await w.put('days', d);
+    });
+    changed += dayFixes.length;
+  }
+  return changed;
+}
+
+/* ------------------------------------------------------------------ the list */
+
+export const MIGRATIONS: Migration[] = [
+  { id: '001-no-supersets', title: 'Esercizi separati, senza superserie', run: migrateNoSupersets },
+  { id: '002-fixed-program', title: 'Programma fisso: niente settimane né blocchi', run: migrateFixedProgram },
 ];
 
-const MIGRATIONS_DONE = 'migrations';
-
-async function isDone(id: string): Promise<boolean> {
-  return ((await getMeta<string[]>(MIGRATIONS_DONE)) ?? []).includes(id);
+/** The ids of the migrations that ran on this device (the old flag "more-upper-sets-v1" stays in the list, harmless). */
+export async function appliedMigrations(): Promise<string[]> {
+  return (await getMeta<string[]>(LEDGER)) ?? [];
 }
 
-async function markDone(id: string): Promise<void> {
-  const done = (await getMeta<string[]>(MIGRATIONS_DONE)) ?? [];
-  if (!done.includes(id)) await setMeta(MIGRATIONS_DONE, [...done, id]);
-}
-
-/**
- * Applies MORE_UPPER_SETS to a device that already has the program. The seed never overwrites
- * existing records, so this is how the change reaches the phone. It runs once, and only on a
- * slot that still has exactly the old numbers: if I changed it by hand, it is left alone.
- * Returns how many slots were changed.
- */
-export async function migrateMoreUpperSets(): Promise<number> {
-  const id = 'more-upper-sets-v1';
-  if (await isDone(id)) return 0;
-  const fixes: Slot[] = [];
-  for (const c of MORE_UPPER_SETS) {
-    const slot = await db.slots.get(slotSeedId(c.dayKey, c.seedLabel));
-    if (!slot || slot.deletedAt) continue;
-    if (slot.sets[0] !== c.from.sets[0] || slot.sets[1] !== c.from.sets[1]) continue;
-    fixes.push({ ...slot, sets: [c.to.sets[0], c.to.sets[1]], note: c.to.note !== undefined && slot.note === c.from.note ? c.to.note : slot.note });
-  }
-  if (fixes.length) {
-    await write(async (w) => {
-      for (const s of fixes) await w.put('slots', s);
-    });
-  }
-  await markDone(id);
-  return fixes.length;
-}
-
-/* ------------------------------------------------------------------ the block is 6 weeks */
-
-/** A week override beyond the last week of the block (the old week 7) goes back to "automatic". */
-export async function migrateWeekOverride(): Promise<boolean> {
-  const settings = await db.settings.get(SETTINGS_ID);
-  if (!settings || settings.deletedAt || settings.weekOverride === null || settings.weekOverride <= BLOCK_WEEKS) return false;
-  await write((w) => w.put<Settings>('settings', { ...settings, weekOverride: null }));
-  return true;
-}
-
-export async function runMigrations(): Promise<void> {
-  await migrateNoSupersets();
-  await migrateMoreUpperSets();
-  await migrateWeekOverride();
+/** Runs every migration in order. Safe to call at every start, after an import and after a sync. */
+export async function runMigrations(): Promise<MigrationResult[]> {
+  const results: MigrationResult[] = [];
+  for (const m of MIGRATIONS) results.push({ id: m.id, changed: await m.run() });
+  const done = new Set(await appliedMigrations());
+  const before = done.size;
+  for (const m of MIGRATIONS) done.add(m.id);
+  if (done.size !== before) await setMeta(LEDGER, [...done]);
+  return results;
 }

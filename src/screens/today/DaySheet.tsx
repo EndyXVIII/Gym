@@ -1,38 +1,35 @@
 import { Check, Clock3, Play, RotateCcw } from 'lucide-react';
-import { useSettings } from '../../app/SettingsContext';
-import { formatRest, plural, weekdayName, capitalize } from '../../lib/format';
-import { dayPlanSummary, setsForWeek, targetRir } from '../../lib/program';
+import { capitalize, formatDateLong, formatRest, plural, weekdayName } from '../../lib/format';
+import { dayPlanSummary } from '../../lib/program';
 import type { Day, Exercise, Session, Slot } from '../../lib/types';
 import { Sheet } from '../../components/Sheet';
 import { ExerciseThumb } from '../../components/ExerciseThumb';
-import { accentStyle, Button, cx } from '../../components/ui';
+import { accentStyle, Button } from '../../components/ui';
 
-/** Preview of a day with its exercises for this week, and the button to start it. */
+/** Preview of a day with its exercises and fixed sets, and the button to start it. */
 export function DaySheet({
   day,
   onClose,
-  week,
   slots,
   exercises,
-  done,
+  last,
   inProgress,
   onStart,
   onOpenSession,
 }: {
   day: Day | null;
   onClose: () => void;
-  week: number;
   slots: Slot[];
   exercises: Map<string, Exercise> | undefined;
-  done: Session | undefined;
+  /** The last finished workout of this day, if any. */
+  last: Session | undefined;
   inProgress: Session | undefined;
   onStart: (d: Day) => void;
   onOpenSession: (s: Session) => void;
 }) {
-  const settings = useSettings();
   if (!day) return null;
-  const summary = dayPlanSummary(slots, week, settings.extraSets);
-  const ordered = [...slots].sort((a, b) => a.position - b.position);
+  const summary = dayPlanSummary(slots);
+  const ordered = [...slots].filter((s) => s.sets > 0).sort((a, b) => a.position - b.position);
   return (
     <Sheet
       open={!!day}
@@ -49,9 +46,9 @@ export function DaySheet({
               Inizia {day.title}
             </Button>
           )}
-          {done && !inProgress && (
-            <Button variant="ghost" block icon={<Check size={18} aria-hidden />} onClick={() => onOpenSession(done)}>
-              Rivedi la sessione di questa settimana
+          {last && !inProgress && (
+            <Button variant="ghost" block icon={<Check size={18} aria-hidden />} onClick={() => onOpenSession(last)}>
+              Rivedi l’ultima seduta, {formatDateLong(last.date)}
             </Button>
           )}
         </div>
@@ -67,24 +64,21 @@ export function DaySheet({
           </span>
         </p>
         <ol className="mt-3 flex flex-col gap-2">
-          {ordered.map((s) => {
-            const n = setsForWeek(s.sets, week, settings.extraSets);
-            return (
-              <li key={s.id} className="card-surface flex items-center gap-3 rounded-[20px] p-2.5">
-                <span className="relative">
-                  <ExerciseThumb exercise={exercises?.get(s.exerciseKey)} size={52} />
-                  <span className="grad-accent absolute -top-1.5 -left-1.5 flex h-6 min-w-6 items-center justify-center rounded-full px-1 text-[12px] font-extrabold text-on-accent tnum">{s.label}</span>
+          {ordered.map((s) => (
+            <li key={s.id} className="card-surface flex items-center gap-3 rounded-[20px] p-2.5">
+              <span className="relative">
+                <ExerciseThumb exercise={exercises?.get(s.exerciseKey)} size={52} />
+                <span className="grad-accent absolute -top-1.5 -left-1.5 flex h-6 min-w-6 items-center justify-center rounded-full px-1 text-[12px] font-extrabold text-on-accent tnum">{s.label}</span>
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-[15px] font-bold">{s.name}</span>
+                <span className="block text-[13px] text-muted tnum">
+                  {s.sets} × {s.reps} · RIR {s.rir}
+                  {s.restSeconds > 0 && ` · ${formatRest(s.restSeconds)}`}
                 </span>
-                <span className="min-w-0 flex-1">
-                  <span className={cx('block truncate text-[15px] font-bold', n === 0 && 'text-muted')}>{s.name}</span>
-                  <span className="block text-[13px] text-muted tnum">
-                    {n === 0 ? 'dalla settimana 4' : `${n} × ${s.reps} · RIR ${targetRir(s.rir, s.kind, week)}`}
-                    {n > 0 && s.restSeconds > 0 && ` · ${formatRest(s.restSeconds)}`}
-                  </span>
-                </span>
-              </li>
-            );
-          })}
+              </span>
+            </li>
+          ))}
         </ol>
       </div>
     </Sheet>

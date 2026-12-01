@@ -2,10 +2,8 @@ import { useEffect, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { useLocation } from 'wouter';
 import { ExternalLink, Plus, Trash2 } from 'lucide-react';
-import { db } from '../../lib/db';
 import { loadCellLogs, type GridRow } from '../../lib/historyQueries';
-import { dateInBlock, displayReps } from '../../lib/program';
-import { ensureSessionFor } from '../../lib/sessionOps';
+import { displayReps } from '../../lib/program';
 import { action, nowISO } from '../../lib/repo';
 import { newId } from '../../lib/ids';
 import { formatDateLong, formatKg, parseReps, parseWeight, sanitizeRepsTyping, sanitizeWeightTyping } from '../../lib/format';
@@ -18,32 +16,26 @@ import { undoStore } from '../../lib/repo';
 export interface CellTarget {
   day: Day;
   row: GridRow;
-  week: number;
-  blockStart: string;
-  session: Session | null;
+  session: Session;
 }
 
 /** Edit the sets behind one cell of the grid. Changes go straight to the exercise history. */
 export function CellEditorSheet({ target, onClose }: { target: CellTarget | null; onClose: () => void }) {
   const [, navigate] = useLocation();
-  const [sessionId, setSessionId] = useState<string | null>(null);
-  useEffect(() => setSessionId(target?.session?.id ?? null), [target]);
+  const sessionId = target?.session.id ?? null;
   const data = useLiveQuery(() => (target ? loadCellLogs(sessionId, target.row.exerciseKey) : undefined), [sessionId, target?.row.exerciseKey]);
 
   if (!target) return null;
-  const { day, row, week, blockStart } = target;
-  const date = target.session?.date ?? dateInBlock(blockStart, week, day.weekday ?? 1);
+  const { day, row, session } = target;
+  const date = session.date;
   const logs = data?.logs ?? [];
 
   const addSet = async () => {
-    const id = sessionId ?? (await ensureSessionFor(day.key, week, blockStart, date));
-    setSessionId(id);
-    const session = await db.sessions.get(id);
     const prev = logs.at(-1);
-    const base = Date.parse(session?.startedAt ?? `${date}T12:00:00.000Z`);
+    const base = Date.parse(session.startedAt ?? `${date}T12:00:00.000Z`);
     const log: SetLog = {
       id: newId(),
-      sessionId: id,
+      sessionId: session.id,
       slotId: row.slotId,
       exerciseKey: row.exerciseKey,
       setIndex: (prev?.setIndex ?? -1) + 1,
@@ -70,28 +62,26 @@ export function CellEditorSheet({ target, onClose }: { target: CellTarget | null
           <Button variant="secondary" size="lg" className="min-w-0 flex-1 px-3" icon={<Plus size={18} aria-hidden />} onClick={() => void addSet()}>
             Aggiungi serie
           </Button>
-          {sessionId && (
-            <Button
-              variant="primary"
-              size="lg"
-              className="min-w-0 flex-1 px-3"
-              icon={<ExternalLink size={18} aria-hidden />}
-              onClick={() => {
-                onClose();
-                navigate(`/sessione/${sessionId}`);
-              }}
-            >
-              Apri sessione
-            </Button>
-          )}
+          <Button
+            variant="primary"
+            size="lg"
+            className="min-w-0 flex-1 px-3"
+            icon={<ExternalLink size={18} aria-hidden />}
+            onClick={() => {
+              onClose();
+              navigate(`/sessione/${session.id}`);
+            }}
+          >
+            Apri sessione
+          </Button>
         </div>
       }
     >
       <p className="text-[14px] text-muted">
-        {day.title} · settimana {week} · {formatDateLong(date)}
+        {day.title} · {formatDateLong(date)}
       </p>
       {logs.length === 0 ? (
-        <p className="mt-6 mb-2 text-center text-[15px] text-muted">{target.session?.skipped.includes(row.slotId ?? '') ? 'Saltato quella settimana.' : 'Nessuna serie registrata.'}</p>
+        <p className="mt-6 mb-2 text-center text-[15px] text-muted">{session.skipped.includes(row.slotId ?? '') ? 'Saltato quel giorno.' : 'Nessuna serie registrata.'}</p>
       ) : (
         <ul className="mt-4 flex flex-col gap-2">
           <li className="grid grid-cols-[28px_minmax(0,1fr)_minmax(0,1fr)_48px] gap-2 px-1 text-[13px] font-medium text-muted" aria-hidden>

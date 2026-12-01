@@ -131,17 +131,10 @@ function SlotForm({ slot }: { slot: Slot }) {
 
       <fieldset>
         <legend className="mb-1.5 px-1 text-[13px] font-medium text-muted">Serie</legend>
-        <div className="grid grid-cols-2 gap-2">
-          <div className="rounded-2xl bg-raised p-2 text-center">
-            <p className="text-[12px] text-muted">Settimane 1-3</p>
-            <Stepper className="justify-center" label="Serie settimane 1-3" value={slot.sets[0]} max={10} onChange={(v) => void updateSlot(slot.id, { sets: [v, Math.max(v, slot.sets[1])] })} />
-          </div>
-          <div className="rounded-2xl bg-raised p-2 text-center">
-            <p className="text-[12px] text-muted">Dalla settimana 4</p>
-            <Stepper className="justify-center" label="Serie dalla settimana 4" value={slot.sets[1]} max={10} onChange={(v) => void updateSlot(slot.id, { sets: [slot.sets[0], v] })} />
-          </div>
+        <div className="rounded-2xl bg-raised p-2 text-center">
+          <Stepper className="justify-center" label="Serie di lavoro" value={slot.sets} max={10} onChange={(v) => void updateSlot(slot.id, { sets: v })} />
         </div>
-        <p className="mt-1.5 px-1 text-[12px] text-muted">0 nelle settimane 1-3 = l’esercizio compare dalla settimana 4.</p>
+        <p className="mt-1.5 px-1 text-[12px] text-muted">Sono sempre le stesse, a ogni seduta. Con 0 l’esercizio non compare nella sessione.</p>
       </fieldset>
 
       <div className="grid grid-cols-2 gap-3">

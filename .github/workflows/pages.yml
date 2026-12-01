@@ -33,6 +33,9 @@ jobs:
 
       - run: npm test
 
+      # No key, token or email address in the repository (an address found is shown masked).
+      - run: npm run check:secrets
+
       - name: Build
         run: npm run build
         env:
@@ -40,6 +43,9 @@ jobs:
           BASE_PATH: ${{ vars.BASE_PATH || format('/{0}/', github.event.repository.name) }}
           VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY || vars.VITE_SUPABASE_ANON_KEY }}
+
+      # The published site may contain only the public (anon) key, never a service_role one.
+      - run: npm run check:dist
 
       # Pages has no rewrites: serve the app for direct links like /<repo>/storico too.
       - run: cp dist/index.html dist/404.html

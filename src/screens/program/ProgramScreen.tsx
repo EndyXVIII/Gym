@@ -5,12 +5,10 @@ import { DndContext, KeyboardSensor, PointerSensor, closestCenter, useSensor, us
 import { SortableContext, arrayMove, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import { ChevronLeft, ChevronRight, ClipboardList, GripVertical, Plus, Settings2, Trash2 } from 'lucide-react';
-import { useSettings } from '../../app/SettingsContext';
 import { loadExerciseMap, loadProgram } from '../../lib/queries';
 import { addDay, addSlot, addSlotWithNewExercise, deleteDay, moveDay, reorderSlots, updateDay } from '../../lib/programOps';
-import { formatSetsColumn, setsForWeek, weekInfo } from '../../lib/program';
+import { dayPlanSummary } from '../../lib/program';
 import { formatRest, plural, WEEKDAYS_IT, capitalize } from '../../lib/format';
-import { useToday } from '../../lib/hooks';
 import { db } from '../../lib/db';
 import type { Day, Exercise, Slot } from '../../lib/types';
 import { accentStyle, Button, cx, EmptyState, Field, IconTile, inputClass, ScreenHeader, Segmented, ScreenSkeleton } from '../../components/ui';
@@ -26,9 +24,6 @@ export default function ProgramScreen({ dayKey }: { dayKey?: string }) {
   const data = useLiveQuery(loadProgram, []);
   const exercises = useLiveQuery(() => loadExerciseMap(), []);
   const [, navigate] = useLocation();
-  const settings = useSettings();
-  const today = useToday();
-  const week = weekInfo(settings, today).week;
 
   if (!data) return <ScreenSkeleton />;
   const day = data.days.find((d) => d.key === dayKey) ?? data.days[0];
@@ -77,7 +72,7 @@ export default function ProgramScreen({ dayKey }: { dayKey?: string }) {
 
       <div className="mt-4 px-4">
         {day ? (
-          <DayEditor key={day.id} day={day} slots={data.slotsByDay.get(day.key) ?? []} exercises={exercises} week={week} isFirst={data.days[0]?.id === day.id} isLast={data.days.at(-1)?.id === day.id} onDeleted={() => navigate('/programma', { replace: true })} />
+          <DayEditor key={day.id} day={day} slots={data.slotsByDay.get(day.key) ?? []} exercises={exercises} isFirst={data.days[0]?.id === day.id} isLast={data.days.at(-1)?.id === day.id} onDeleted={() => navigate('/programma', { replace: true })} />
         ) : (
           <EmptyState title="Nessun giorno" text="Aggiungi il primo giorno della scheda." action={<Button variant="primary" onClick={() => void addDay()}>Aggiungi un giorno</Button>} />
         )}
@@ -86,8 +81,7 @@ export default function ProgramScreen({ dayKey }: { dayKey?: string }) {
   );
 }
 
-function DayEditor({ day, slots, exercises, week, isFirst, isLast, onDeleted }: { day: Day; slots: Slot[]; exercises: Map<string, Exercise> | undefined; week: number; isFirst: boolean; isLast: boolean; onDeleted: () => void }) {
-  const settings = useSettings();
+function DayEditor({ day, slots, exercises, isFirst, isLast, onDeleted }: { day: Day; slots: Slot[]; exercises: Map<string, Exercise> | undefined; isFirst: boolean; isLast: boolean; onDeleted: () => void }) {
   const [order, setOrder] = useState(() => slots.map((s) => s.id));
   const [editing, setEditing] = useState<string | null>(null);
   const [picker, setPicker] = useState(false);
@@ -106,7 +100,7 @@ function DayEditor({ day, slots, exercises, week, isFirst, isLast, onDeleted }: 
     void reorderSlots(day.key, next);
   };
 
-  const totalSets = slots.reduce((n, s) => n + setsForWeek(s.sets, week, settings.extraSets), 0);
+  const summary = dayPlanSummary(slots);
 
   return (
     <div style={accentStyle(day.type)} className="flex flex-col gap-3">
@@ -119,7 +113,7 @@ function DayEditor({ day, slots, exercises, week, isFirst, isLast, onDeleted }: 
               {day.weekday ? capitalize(WEEKDAYS_IT[day.weekday - 1]) : 'Nessun giorno fisso'} · ~{day.estimatedMinutes} min
             </p>
             <p className="mt-0.5 text-[14px] text-muted tnum">
-              Settimana {week}: {plural(slots.filter((s) => setsForWeek(s.sets, week, settings.extraSets) > 0).length, 'esercizio', 'esercizi')}, {totalSets} serie
+              {plural(summary.exercises, 'esercizio', 'esercizi')}, {summary.sets} serie
             </p>
           </div>
           <Button variant="secondary" size="sm" icon={<Settings2 size={16} aria-hidden />} onClick={() => setSettingsOpen(true)}>
@@ -135,7 +129,7 @@ function DayEditor({ day, slots, exercises, week, isFirst, isLast, onDeleted }: 
           <SortableContext items={order} strategy={verticalListSortingStrategy}>
             <ol className="flex flex-col gap-2" aria-label={`Esercizi di ${day.title}`}>
               {ordered.map((s) => (
-                <SortableSlot key={s.id} slot={s} exercise={exercises?.get(s.exerciseKey)} week={week} onOpen={() => setEditing(s.id)} />
+                <SortableSlot key={s.id} slot={s} exercise={exercises?.get(s.exerciseKey)} onOpen={() => setEditing(s.id)} />
               ))}
             </ol>
           </SortableContext>
@@ -194,10 +188,8 @@ function DayEditor({ day, slots, exercises, week, isFirst, isLast, onDeleted }: 
   );
 }
 
-function SortableSlot({ slot, exercise, week, onOpen }: { slot: Slot; exercise: Exercise | undefined; week: number; onOpen: () => void }) {
-  const settings = useSettings();
+function SortableSlot({ slot, exercise, onOpen }: { slot: Slot; exercise: Exercise | undefined; onOpen: () => void }) {
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({ id: slot.id });
-  const n = setsForWeek(slot.sets, week, settings.extraSets);
   return (
     <li ref={setNodeRef} style={{ transform: CSS.Transform.toString(transform), transition }} className={cx('relative', isDragging && 'z-20')}>
       <div className={cx('card-surface flex min-h-[80px] items-center rounded-[22px]', isDragging && 'shadow-[var(--shadow)] ring-2 ring-[var(--accent)]')}>
@@ -222,8 +214,8 @@ function SortableSlot({ slot, exercise, week, onOpen }: { slot: Slot; exercise: 
             <span className="sr-only">{slot.label} </span>
             <span className="line-clamp-2 text-[15px] leading-snug font-bold">{slot.name}</span>
             <span className="mt-0.5 block text-[13px] text-muted tnum">
-              {formatSetsColumn(slot.sets)} × {slot.reps} · RIR {slot.rir} · {slot.restSeconds === 0 ? 'senza recupero' : formatRest(slot.restSeconds)}
-              {n === 0 && ' · nascosto questa settimana'}
+              {slot.sets} × {slot.reps} · RIR {slot.rir} · {slot.restSeconds === 0 ? 'senza recupero' : formatRest(slot.restSeconds)}
+              {slot.sets === 0 && ' · nascosto'}
             </span>
           </span>
           <ChevronRight size={18} className="shrink-0 text-muted" aria-hidden />

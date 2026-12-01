@@ -76,9 +76,9 @@ beforeEach(async () => {
   await ensureSeeded();
 });
 
-describe('muscles of a week (from the database)', () => {
-  it('week 1 from the seed: one set per typed number, extra log included', async () => {
-    const w = await loadWeekMuscles('2026-11-16', 1);
+describe('muscles of a calendar week (from the database)', () => {
+  it('the first week from the seed: one set per typed number, extra log included', async () => {
+    const w = await loadWeekMuscles('2026-11-16', '2026-11-16');
     expect(w.sessions).toHaveLength(4);
     expect(w.sets).toBe(25);
     expect(w.credits.chest).toBe(4); // bench, pec deck, machine press, incline dumbbell (extra log)
@@ -86,24 +86,32 @@ describe('muscles of a week (from the database)', () => {
     expect(w.credits['forearm-flexors']).toBe(1);
     expect(w.credits.triceps).toBe(2.5); // pushdown 1 + 3 presses at 0.5
     expect(w.prev).toBeNull();
-    expect(w.weeksWithData).toEqual([1]);
+    expect(w.weeks).toEqual(['2026-11-16']);
     expect([w.from, w.to]).toEqual(['2026-11-16', '2026-11-22']);
   });
 
-  it('a set checked in week 2 shows up there, with week 1 as comparison', async () => {
-    const sid = await startSession('upper-a', 2, '2026-11-16', '2026-11-23');
+  it('any date of the week gives the same week, Monday to Sunday', async () => {
+    const w = await loadWeekMuscles('2026-11-19', '2026-11-19');
+    expect([w.from, w.to, w.sets]).toEqual(['2026-11-16', '2026-11-22', 25]);
+    const sunday = await loadWeekMuscles(null, '2026-11-22');
+    expect([sunday.from, sunday.sets]).toEqual(['2026-11-16', 25]);
+  });
+
+  it('a set checked the week after shows up there, with the first week as comparison', async () => {
+    const sid = await startSession('upper-a', '2026-11-23');
     await setDone({ sessionId: sid, slotId: slotSeedId('upper-a', '1'), exerciseKey: 'bench-press', setIndex: 0, logId: null }, { weightKg: 22.5, reps: 8 }, true);
-    const w = await loadWeekMuscles('2026-11-16', 2);
+    const w = await loadWeekMuscles('2026-11-23', '2026-11-23');
     expect(w.sessions).toHaveLength(1);
     expect(w.credits).toEqual({ chest: 1, triceps: 0.5, 'front-delts': 0.5 });
     expect(w.prev?.chest).toBe(4);
-    expect(w.weeksWithData).toEqual([1, 2]);
+    expect(w.weeks).toEqual(['2026-11-23', '2026-11-16']);
     expect(w.sessions[0].day?.title).toBe('Upper A');
   });
 
-  it('a week with no workouts is empty, not an error', async () => {
-    const w = await loadWeekMuscles('2026-11-16', 5);
-    expect([w.sessions.length, w.sets, w.credits]).toEqual([0, 0, {}]);
+  it('a week with no workouts is empty, not an error, and the current week is always in the list', async () => {
+    const w = await loadWeekMuscles('2026-12-14', '2026-12-14');
+    expect([w.sessions.length, w.sets, w.credits, w.prev]).toEqual([0, 0, {}, null]);
+    expect(w.weeks).toEqual(['2026-12-14', '2026-11-16']);
     expect((await db.sessions.count())).toBe(4);
   });
 });

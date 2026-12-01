@@ -1,29 +1,24 @@
 import { describe, expect, it } from 'vitest';
 import { v5 as uuidv5 } from 'uuid';
 import {
-  BLOCK_WEEKS,
-  calendarWeek,
-  dateInBlock,
   dayPlanSummary,
   displayReps,
-  isSlotHidden,
   lastPerformance,
-  nextMonday,
+  mondayOf,
   normalizeOrder,
+  parseRange,
   performanceLabel,
   personalRecords,
   PROGRAM_RULES,
-  prefillFor,
-  progressionHint,
-  setsForWeek,
-  targetRir,
+  recentPerformances,
+  rirText,
+  toSessionPerf,
   volumeKg,
-  weekInfo,
-  weekRule,
 } from './program';
 import { formatKg, formatSet, parseReps, parseWeight, sanitizeWeightTyping } from './format';
 import { buildSeed } from './seed';
 import { SCHEDA_NAMESPACE, seedId } from './ids';
+import { copyLast } from './suggestion';
 import type { Session, SetLog } from './types';
 
 const seed = buildSeed();
@@ -50,8 +45,6 @@ function session(id: string, date: string, dayKey = 'upper-a', startedAt = `${da
   return {
     id,
     dayKey,
-    week: 2,
-    blockStart: '2026-11-16',
     date,
     startedAt,
     finishedAt: null,
@@ -63,169 +56,140 @@ function session(id: string, date: string, dayKey = 'upper-a', startedAt = `${da
   };
 }
 
-describe('weeks', () => {
-  const settings = { blockStartDate: '2026-11-16', weekOverride: null };
+/** The program as the request lists it: fixed sets per exercise, no weeks, no blocks. */
+const FIXED: Record<string, [string, string, number][]> = {
+  'upper-a': [['1', 'bench-press', 3], ['2', 'lat-pulldown', 4], ['3', 'chest-supported-row', 4], ['4', 'pec-deck', 3], ['5', 'cable-lateral-raise', 5], ['6a', 'overhead-cable-triceps-extension', 4], ['6c', 'cable-pushdown', 2], ['6b', 'bayesian-cable-curl', 4]],
+  'upper-b': [['1', 'machine-chest-press', 3], ['2', 'single-arm-lat-pulldown', 4], ['3', 'seated-cable-row', 4], ['4a', 'machine-or-dumbbell-lateral-raise', 5], ['4b', 'reverse-pec-deck', 3], ['5a', 'preacher-curl', 5], ['5b', 'overhead-triceps-extension', 4], ['6', 'cable-pushdown', 2]],
+  'lower-a': [['1', 'hack-squat', 3], ['2', 'lying-leg-curl', 4], ['3a', 'leg-extension', 3], ['3b', 'hip-abduction-machine', 3], ['4a', 'standing-calf-raise', 4], ['4b', 'reverse-pec-deck', 3], ['5a', 'cable-crunch', 3], ['5b', 'wrist-curl', 3], ['6', 'wrist-extension', 3]],
+  'lower-b': [['1', 'romanian-deadlift', 3], ['2', 'leg-press', 3], ['3', 'lying-leg-curl', 3], ['4a', 'standing-calf-raise', 4], ['4b', 'cable-lateral-raise', 3], ['5a', 'hanging-leg-raise', 3], ['5b', 'rope-hammer-curl', 3], ['6', 'wrist-curl', 3], ['7', 'wrist-extension', 3]],
+};
 
-  it('week 1 runs Monday 16 to Sunday 22 November 2026, week 2 starts Monday 23', () => {
-    expect(calendarWeek('2026-11-16', '2026-11-16')).toBe(1);
-    expect(calendarWeek('2026-11-16', '2026-11-22')).toBe(1);
-    expect(calendarWeek('2026-11-16', '2026-11-23')).toBe(2);
-    expect(weekInfo(settings, '2026-11-22').week).toBe(1);
-    expect(weekInfo(settings, '2026-11-23').week).toBe(2);
+describe('the fixed program (no weeks, no blocks)', () => {
+  it('every exercise has one number of sets, as listed', () => {
+    for (const [dayKey, rows] of Object.entries(FIXED)) {
+      for (const [label, exerciseKey, sets] of rows) {
+        const slot = seed.slots.find((x) => x.id === seedId('slot', dayKey, label));
+        expect([dayKey, label, slot?.exerciseKey, slot?.sets]).toEqual([dayKey, label, exerciseKey, sets]);
+        expect(typeof slot?.sets).toBe('number');
+      }
+    }
   });
 
-  it('the block is 6 weeks: week 6 is the last one, after it the block is completed', () => {
-    expect(BLOCK_WEEKS).toBe(6);
-    const w6 = weekInfo(settings, '2026-12-27'); // Sunday of week 6
-    expect([w6.week, w6.completed]).toEqual([6, false]);
-    const monday = weekInfo(settings, '2026-12-28'); // the Monday that used to be week 7
-    expect([monday.week, monday.calendar, monday.completed]).toEqual([6, 7, true]);
-    const later = weekInfo(settings, '2027-01-04');
-    expect([later.week, later.completed]).toEqual([6, true]);
-  });
-
-  it('there is no week 7 any more: an override of 7 is ignored', () => {
-    const w = weekInfo({ blockStartDate: '2026-11-16', weekOverride: 7 }, '2026-11-23');
-    expect([w.week, w.overridden]).toEqual([2, false]);
-  });
-
-  it('the settings override the calendar week', () => {
-    const w = weekInfo({ blockStartDate: '2026-11-16', weekOverride: 5 }, '2026-11-23');
-    expect(w.week).toBe(5);
-    expect(w.overridden).toBe(true);
-    expect(weekInfo({ blockStartDate: '2026-11-16', weekOverride: 3 }, '2027-02-01').completed).toBe(false);
-  });
-
-  it('a future start date shows week 1, not started', () => {
-    const w = weekInfo({ blockStartDate: '2026-12-07', weekOverride: null }, '2026-12-02');
-    expect(w.week).toBe(1);
-    expect(w.notStarted).toBe(true);
-  });
-
-  it('a new block starts on the next Monday', () => {
-    expect(nextMonday('2027-01-04')).toBe('2027-01-04'); // Monday stays
-    expect(nextMonday('2027-01-03')).toBe('2027-01-04'); // Sunday
-    expect(nextMonday('2027-01-06')).toBe('2027-01-11'); // Wednesday
-  });
-
-  it('dates in the block follow the weekday', () => {
-    expect(dateInBlock('2026-11-16', 1, 1)).toBe('2026-11-16');
-    expect(dateInBlock('2026-11-16', 2, 2)).toBe('2026-11-24');
-    expect(dateInBlock('2026-11-16', 6, 5)).toBe('2026-12-25');
-  });
-
-  it('has a rule line for every week, and no word about a deload', () => {
-    for (let w = 1; w <= BLOCK_WEEKS; w++) expect(weekRule(w).text.length).toBeGreaterThan(10);
-    expect(weekRule(6).title).toBe('Settimana più dura');
-    const all = JSON.stringify([...PROGRAM_RULES, ...Array.from({ length: 8 }, (_, i) => weekRule(i + 1))]).toLowerCase();
-    expect(all).not.toMatch(/scarico|deload|settimana 7|dimezz|4 rir/);
-    expect(PROGRAM_RULES.map((r) => r.title)).toEqual(['Intensità', 'Progressione', 'Recupero', 'Riscaldamento', 'Range di ripetizioni', 'Settimana 1', 'Settimane 2-3', 'Settimane 4-5', 'Settimana 6']);
-  });
-});
-
-describe('sets by week', () => {
-  it('uses the first number in weeks 1-3 and the second in weeks 4-6', () => {
-    for (const w of [1, 2, 3]) expect(setsForWeek([3, 4], w)).toBe(3);
-    for (const w of [4, 5, 6]) expect(setsForWeek([3, 4], w)).toBe(4);
-  });
-
-  it('"serie extra" off keeps the first number', () => {
-    for (const w of [4, 5, 6]) expect(setsForWeek([3, 4], w, false)).toBe(3);
-  });
-
-  it('there is no deload: sets are never halved, and a week past the block keeps the week 6 sets', () => {
-    expect(setsForWeek([3, 4], 6)).toBe(4);
-    expect(setsForWeek([3, 4], 7)).toBe(4);
-    expect(setsForWeek([2, 2], 7)).toBe(2);
-    expect(setsForWeek([1, 1], 6)).toBe(1);
-    expect(setsForWeek([3, 4], 7, false)).toBe(3);
-  });
-
-  it('a [0, 3] slot is hidden in weeks 1-3 and appears from week 4', () => {
-    for (const w of [1, 2, 3]) expect(isSlotHidden({ sets: [0, 3] }, w)).toBe(true);
-    for (const w of [4, 5, 6]) expect(setsForWeek([0, 3], w)).toBe(3);
-    expect(isSlotHidden({ sets: [0, 3] }, 5, false)).toBe(true);
-    expect(isSlotHidden({ sets: [0, 3] }, 6, false)).toBe(true);
-  });
-
-  it('counts exercises and sets of every day per week', () => {
+  it('counts exercises and sets of every day: 29, 30, 29, 28', () => {
     const day = (key: string) => seed.slots.filter((x) => x.dayKey === key);
-    // weeks 1-3
-    expect(dayPlanSummary(day('upper-a'), 2, true)).toEqual({ exercises: 7, sets: 22 });
-    expect(dayPlanSummary(day('lower-a'), 2, true)).toEqual({ exercises: 8, sets: 26 });
-    expect(dayPlanSummary(day('upper-b'), 2, true)).toEqual({ exercises: 8, sets: 24 });
-    expect(dayPlanSummary(day('lower-b'), 2, true)).toEqual({ exercises: 8, sets: 25 });
-    // weeks 4-6: +4 sets on each upper day, the lower days as before
-    for (const w of [4, 5, 6]) {
-      expect(dayPlanSummary(day('upper-a'), w, true)).toEqual({ exercises: 7, sets: 29 });
-      expect(dayPlanSummary(day('lower-a'), w, true)).toEqual({ exercises: 9, sets: 29 });
-      expect(dayPlanSummary(day('upper-b'), w, true)).toEqual({ exercises: 8, sets: 30 });
-      expect(dayPlanSummary(day('lower-b'), w, true)).toEqual({ exercises: 9, sets: 28 });
+    expect(dayPlanSummary(day('upper-a'))).toEqual({ exercises: 8, sets: 29 });
+    expect(dayPlanSummary(day('upper-b'))).toEqual({ exercises: 8, sets: 30 });
+    expect(dayPlanSummary(day('lower-a'))).toEqual({ exercises: 9, sets: 29 });
+    expect(dayPlanSummary(day('lower-b'))).toEqual({ exercises: 9, sets: 28 });
+  });
+
+  it('a deleted slot or a slot with no sets is not counted', () => {
+    expect(dayPlanSummary([{ sets: 3, deletedAt: null }, { sets: 4, deletedAt: '2026-12-01T10:00:00.000Z' }, { sets: 0, deletedAt: null }])).toEqual({ exercises: 1, sets: 3 });
+  });
+
+  it('wrist extension is there from the start: nothing waits for a week', () => {
+    for (const day of ['lower-a', 'lower-b']) {
+      const slot = seed.slots.find((x) => x.dayKey === day && x.exerciseKey === 'wrist-extension')!;
+      expect(slot.sets).toBe(3);
     }
-    // "serie extra" off: the first numbers everywhere
-    expect(dayPlanSummary(day('upper-a'), 5, false).sets).toBe(22);
+  });
+
+  it('the new Cable pushdown of Upper A: after the overhead extension, like Thursday\'s one', () => {
+    const upperA = seed.slots.filter((x) => x.dayKey === 'upper-a').sort((x, y) => x.position - y.position);
+    expect(upperA.map((x) => x.exerciseKey)).toEqual(['bench-press', 'lat-pulldown', 'chest-supported-row', 'pec-deck', 'cable-lateral-raise', 'overhead-cable-triceps-extension', 'cable-pushdown', 'bayesian-cable-curl']);
+    expect(upperA.map((x) => x.label)).toEqual(['1', '2', '3', '4', '5', '6', '7', '8']);
+    const mine = upperA.find((x) => x.exerciseKey === 'cable-pushdown')!;
+    const thursday = seed.slots.find((x) => x.id === seedId('slot', 'upper-b', '6'))!;
+    expect(mine.id).toBe(seedId('slot', 'upper-a', '6c'));
+    expect(mine.sets).toBe(2);
+    expect([mine.reps, mine.rir, mine.restSeconds, mine.restText, mine.kind]).toEqual([thursday.reps, thursday.rir, thursday.restSeconds, thursday.restText, thursday.kind]);
+    expect([mine.repsMin, mine.repsMax]).toEqual([8, 12]);
+  });
+
+  it('has realistic lengths: about 30 sets take more than an hour', () => {
+    const minutes = Object.fromEntries(seed.days.map((d) => [d.key, d.estimatedMinutes]));
+    expect(minutes).toEqual({ 'upper-a': 75, 'lower-a': 65, 'upper-b': 70, 'lower-b': 65 });
+  });
+
+  it('no week, no block, no serie extra anywhere in the data or in the text of the rules', () => {
+    expect(seed.settings.blockStartDate).toBeUndefined();
+    expect(seed.settings.weekOverride).toBeUndefined();
+    expect(seed.settings.extraSets).toBeUndefined();
+    for (const slot of seed.slots) expect(slot.note).not.toMatch(/\bWk\s*\d|from week|starts wk/i);
+    expect(JSON.stringify(PROGRAM_RULES).toLowerCase()).not.toMatch(/settiman|blocco|scarico|deload|serie extra/);
+    expect(PROGRAM_RULES.map((r) => r.title)).toEqual(['Intensità', 'Doppia progressione', 'Se non sali', 'Recupero', 'Riscaldamento', 'Range di ripetizioni']);
   });
 });
 
-describe('RIR by week', () => {
-  it('week 1 adds one to every number', () => {
-    expect(targetRir('0-1', 'isolation', 1)).toBe('1-2');
-    expect(targetRir('1', 'compound', 1)).toBe('2');
-    expect(targetRir('1-2', 'compound', 1)).toBe('2-3');
-    expect(targetRir('0', 'isolation', 1)).toBe('1');
+describe('RIR is the one written on the slot, always', () => {
+  it('reads like "0-2 ripetizioni dal cedimento"', () => {
+    expect(rirText('0-2')).toBe('0-2 ripetizioni dal cedimento');
+    expect(rirText('1-2')).toBe('1-2 ripetizioni dal cedimento');
+    expect(rirText('0')).toBe('0 ripetizioni dal cedimento');
+    expect(rirText('1')).toBe('1 ripetizione dal cedimento');
+    expect(rirText('2')).toBe('2 ripetizioni dal cedimento');
+    expect(rirText('boh')).toBe('boh');
   });
 
-  it('weeks 2-5 show the listed RIR', () => {
-    for (const w of [2, 3, 4, 5]) {
-      expect(targetRir('1-2', 'compound', w)).toBe('1-2');
-      expect(targetRir('0', 'isolation', w)).toBe('0');
-    }
-  });
-
-  it('week 6: compounds at 1, isolations to failure', () => {
-    expect(targetRir('1-2', 'compound', 6)).toBe('1');
-    expect(targetRir('0-1', 'isolation', 6)).toBe('0');
-    expect(targetRir('1', 'isolation', 6)).toBe('0');
-  });
-
-  it('there is no "about 4" RIR any more', () => {
-    for (let w = 1; w <= 8; w++) {
-      expect(targetRir('1-2', 'compound', w)).not.toBe('~4');
-      expect(targetRir('0', 'isolation', w)).not.toBe('~4');
-    }
+  it('the seed keeps the RIR of the sheet, nothing is added or removed by week', () => {
+    expect(seed.slots.find((x) => x.id === seedId('slot', 'upper-a', '1'))!.rir).toBe('1-2');
+    expect(seed.slots.find((x) => x.id === seedId('slot', 'lower-a', '3a'))!.rir).toBe('0');
+    expect(seed.slots.find((x) => x.id === seedId('slot', 'lower-b', '1'))!.rir).toBe('2');
   });
 });
 
-describe('progression hint', () => {
-  const s1 = session('s1', '2026-11-23');
-  it('adds one load step when every working set hit the top of the range', () => {
-    const last = { session: s1, sets: [1, 2, 3].map((i) => log({ id: `l${i}`, sessionId: 's1', exerciseKey: 'x', setIndex: i, weightKg: 70, reps: 10 })) };
-    const hint = progressionHint(last, { min: 6, max: 10 }, 2.5);
-    expect(hint.kind).toBe('load');
-    expect(hint.weightKg).toBe(72.5);
-    expect(hint.reps).toBe(6);
+describe('dates', () => {
+  it('the calendar week runs Monday to Sunday', () => {
+    expect(mondayOf('2026-12-01')).toBe('2026-11-30'); // Tuesday
+    expect(mondayOf('2026-11-30')).toBe('2026-11-30');
+    expect(mondayOf('2026-12-06')).toBe('2026-11-30'); // Sunday
+    expect(mondayOf('2026-12-07')).toBe('2026-12-07');
   });
 
-  it('otherwise one more rep at the same load', () => {
-    const last = {
-      session: s1,
-      sets: [log({ id: 'a', sessionId: 's1', exerciseKey: 'x', weightKg: 70, reps: 10 }), log({ id: 'b', sessionId: 's1', exerciseKey: 'x', setIndex: 1, weightKg: 70, reps: 8 })],
-    };
-    const hint = progressionHint(last, { min: 6, max: 10 }, 2.5);
-    expect(hint.kind).toBe('reps');
-    expect(hint.weightKg).toBe(70);
-    expect(hint.reps).toBe(11);
+  it('parses rep ranges', () => {
+    expect(parseRange('6-10')).toEqual({ min: 6, max: 10 });
+    expect(parseRange('6–10')).toEqual({ min: 6, max: 10 });
+    expect(parseRange('8')).toEqual({ min: 8, max: 8 });
+    expect(parseRange('abc')).toBeNull();
+  });
+});
+
+describe('the sessions of an exercise, newest first', () => {
+  const sessions = new Map<string, Session>([
+    ['a', session('a', '2026-11-16')],
+    ['b', session('b', '2026-11-23')],
+    ['c', session('c', '2026-11-30')],
+  ]);
+  const logs = [
+    log({ id: 'a1', sessionId: 'a', exerciseKey: 'x', weightKg: 50, reps: 8 }),
+    log({ id: 'b1', sessionId: 'b', exerciseKey: 'x', weightKg: 52.5, reps: 8 }),
+    log({ id: 'b0', sessionId: 'b', exerciseKey: 'x', setIndex: 0, weightKg: 30, reps: 12, isWarmup: true }),
+    log({ id: 'c1', sessionId: 'c', exerciseKey: 'x', weightKg: 52.5, reps: 9 }),
+    log({ id: 'c2', sessionId: 'c', exerciseKey: 'x', setIndex: 1, weightKg: 52.5, reps: 8 }),
+    log({ id: 'z1', sessionId: 'c', exerciseKey: 'other', weightKg: 99, reps: 1 }),
+  ];
+
+  it('lists them from the last one back, whatever the day', () => {
+    expect(recentPerformances('x', logs, sessions).map((p) => p.session.id)).toEqual(['c', 'b', 'a']);
+    expect(recentPerformances('x', logs, sessions, { limit: 2 }).map((p) => p.session.id)).toEqual(['c', 'b']);
+    expect(recentPerformances('nope', logs, sessions)).toEqual([]);
   });
 
-  it('works on the week 1 summaries: bench 20 x 10 -> 22.5, lat pulldown 70 x 6 -> 70 x 7', () => {
-    const bench = lastPerformance('bench-press', seed.setLogs, sessionsById)!;
-    expect(progressionHint(bench, { min: 6, max: 10 }, 2.5)).toMatchObject({ kind: 'load', weightKg: 22.5 });
-    const lat = lastPerformance('lat-pulldown', seed.setLogs, sessionsById)!;
-    expect(progressionHint(lat, { min: 6, max: 10 }, 2.5)).toMatchObject({ kind: 'reps', weightKg: 70, reps: 7 });
+  it('warm-ups never count, so the progression never sees them', () => {
+    const b = recentPerformances('x', logs, sessions).find((p) => p.session.id === 'b')!;
+    expect(b.sets.map((l) => l.id)).toEqual(['b1']);
+    expect(toSessionPerf(b)).toEqual({ sets: [{ weightKg: 52.5, reps: 8 }] });
   });
 
-  it('first time: no history', () => {
-    expect(progressionHint(null, { min: 8, max: 12 }, 2.5).kind).toBe('first');
+  it('only the sessions before a given one, and never the one excluded', () => {
+    expect(recentPerformances('x', logs, sessions, { before: sessions.get('c')! }).map((p) => p.session.id)).toEqual(['b', 'a']);
+    expect(recentPerformances('x', logs, sessions, { excludeSessionId: 'c' }).map((p) => p.session.id)).toEqual(['b', 'a']);
+  });
+
+  it('a deleted session is ignored', () => {
+    const gone = new Map(sessions);
+    gone.set('c', { ...session('c', '2026-11-30'), deletedAt: '2026-12-01T09:00:00.000Z' });
+    expect(recentPerformances('x', logs, gone).map((p) => p.session.id)).toEqual(['b', 'a']);
   });
 });
 
@@ -260,7 +224,7 @@ describe('"Ultima volta" across days (week 1 seed)', () => {
 
   it('"6/7" prefills 6 and keeps the raw text for the history', () => {
     const p = lastPerformance('lying-leg-curl', seed.setLogs, sessionsById)!;
-    expect(prefillFor(p, 0)).toEqual({ weightKg: 45, reps: 6 });
+    expect(copyLast(toSessionPerf(p))).toEqual([{ weightKg: 45, reps: 6 }]);
     expect(displayReps(p.sets[0])).toBe('6/7');
     expect(p.sets[0].note).toContain('Seated leg curl');
   });
@@ -323,7 +287,7 @@ describe('labels (no supersets)', () => {
       expect(slots.map((s) => s.label)).toEqual(slots.map((_, i) => String(i + 1)));
       expect(slots.every((s) => !s.superset)).toBe(true);
     }
-    expect(seed.slots.filter((s) => s.dayKey === 'upper-a')).toHaveLength(7);
+    expect(seed.slots.filter((s) => s.dayKey === 'upper-a')).toHaveLength(8);
     expect(seed.slots.filter((s) => s.dayKey === 'lower-a')).toHaveLength(9);
   });
 
@@ -331,7 +295,7 @@ describe('labels (no supersets)', () => {
     const s6a = seed.slots.find((s) => s.id === seedId('slot', 'upper-a', '6a'))!;
     const s6b = seed.slots.find((s) => s.id === seedId('slot', 'upper-a', '6b'))!;
     expect([s6a.exerciseKey, s6a.label]).toEqual(['overhead-cable-triceps-extension', '6']);
-    expect([s6b.exerciseKey, s6b.label]).toEqual(['bayesian-cable-curl', '7']);
+    expect([s6b.exerciseKey, s6b.label]).toEqual(['bayesian-cable-curl', '8']);
   });
 
   it('exercises that were the "a" of a pair now have a rest of their own', () => {

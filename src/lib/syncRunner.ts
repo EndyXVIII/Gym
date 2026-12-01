@@ -7,6 +7,7 @@ import { getMeta } from './db';
 import { onLocalChange } from './repo';
 import { getSupabase, hasStoredSession, supabaseAdapter, supabaseConfigured } from './supabase';
 import { NetworkError, pendingCount, syncOnce } from './sync';
+import { describeSyncError } from './syncErrors';
 import { syncStatus } from './syncStatus';
 
 let timer: number | undefined;
@@ -62,7 +63,7 @@ export async function runSync(): Promise<void> {
   } catch (e) {
     failures += 1;
     if (e instanceof NetworkError) syncStatus.set({ kind: 'offline', message: null });
-    else syncStatus.set({ kind: 'error', message: (e as Error).message });
+    else syncStatus.set({ kind: 'error', message: describeSyncError(e) });
     // Back off: 5 s, 10 s, 20 s ... up to 5 minutes.
     window.clearTimeout(timer);
     timer = window.setTimeout(() => void runSync(), Math.min(300_000, 5000 * 2 ** (failures - 1)));

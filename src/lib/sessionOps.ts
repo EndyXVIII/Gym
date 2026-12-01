@@ -39,15 +39,13 @@ function newLog(t: RowTarget, v: RowValues, doneAt: string | null): SetLog {
 }
 
 /** Starts a session for a day, or returns the one already in progress for it. */
-export async function startSession(dayKey: string, week: number, blockStart: string, date: string): Promise<string> {
+export async function startSession(dayKey: string, date: string): Promise<string> {
   const open = (await db.sessions.where('dayKey').equals(dayKey).toArray()).find((s) => !s.deletedAt && s.startedAt && !s.finishedAt);
   if (open) return open.id;
   const now = nowISO();
   const session: Session = {
     id: newId(),
     dayKey,
-    week,
-    blockStart,
     date,
     startedAt: now,
     finishedAt: null,
@@ -172,21 +170,18 @@ export async function discardSession(sessionId: string): Promise<void> {
 }
 
 /**
- * A finished session for a day and week, created on demand (editing an empty
- * cell of the Storico grid).
+ * A finished session for a day on a date, created on demand: for a workout I did and forgot
+ * to write down, entered afterwards from the Storico. If that day already has a session on
+ * that date, it is reused (no doubles).
  */
-export async function ensureSessionFor(dayKey: string, week: number, blockStart: string, date: string): Promise<string> {
-  const existing = (await db.sessions.where('dayKey').equals(dayKey).toArray()).filter(
-    (s) => !s.deletedAt && s.blockStart === blockStart && s.week === week,
-  );
+export async function createPastSession(dayKey: string, date: string): Promise<string> {
+  const existing = (await db.sessions.where('dayKey').equals(dayKey).toArray()).filter((s) => !s.deletedAt && s.date === date);
   if (existing.length) return existing.sort((a, b) => (b.startedAt ?? '').localeCompare(a.startedAt ?? ''))[0].id;
   const now = nowISO();
   const time = `${date}T12:00:00.000Z`;
   const session: Session = {
     id: newId(),
     dayKey,
-    week,
-    blockStart,
     date,
     startedAt: time,
     finishedAt: time,

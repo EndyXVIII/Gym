@@ -1,13 +1,15 @@
 import { useEffect, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { useLocation } from 'wouter';
-import { ArrowUp, CalendarDays, ChevronRight, History } from 'lucide-react';
-import { useSettings } from '../../app/SettingsContext';
+import { ArrowUp, ChevronRight, History, Plus } from 'lucide-react';
 import { useToday } from '../../lib/hooks';
 import { loadHistoryGrid, loadSessionList, type GridDay, type GridRow } from '../../lib/historyQueries';
-import { BLOCK_WEEKS, compareSets, displayReps, weekInfo } from '../../lib/program';
-import { capitalize, formatDateShort, formatDateWithYear, formatKg, formatVolume } from '../../lib/format';
-import { accentStyle, Card, cx, EmptyState, IconTile, ScreenHeader, Segmented, Skeleton } from '../../components/ui';
+import { compareSets, displayReps, mondayOf } from '../../lib/program';
+import { createPastSession } from '../../lib/sessionOps';
+import { capitalize, formatDateLong, formatDateShort, formatKg, formatVolume } from '../../lib/format';
+import type { Day, Session } from '../../lib/types';
+import { accentStyle, Button, Card, cx, EmptyState, IconTile, inputClass, ScreenHeader, Segmented, Skeleton } from '../../components/ui';
+import { Sheet } from '../../components/Sheet';
 import { SyncDot } from '../../components/SyncDot';
 import { CellEditorSheet, type CellTarget } from './CellEditorSheet';
 import { ExerciseList } from './ExerciseList';
@@ -70,12 +72,11 @@ export default function HistoryScreen() {
 }
 
 function GridView() {
-  const settings = useSettings();
   const today = useToday();
-  const [block, setBlock] = useState<string | null>(null);
-  const grid = useLiveQuery(() => loadHistoryGrid(block), [block, settings.blockStartDate]);
+  const grid = useLiveQuery(loadHistoryGrid, []);
+  const [, navigate] = useLocation();
   const [cell, setCell] = useState<CellTarget | null>(null);
-  const currentWeek = weekInfo(settings, today).week;
+  const [addFor, setAddFor] = useState<Day | null>(null);
 
   if (!grid) {
     return (
@@ -87,39 +88,35 @@ function GridView() {
   }
   if (grid.days.length === 0) return <div className="px-4"><EmptyState title="Nessun giorno nel programma" text="Aggiungi un giorno in Programma." /></div>;
 
-  const isCurrentBlock = grid.blockStart === settings.blockStartDate;
+  const thisWeek = mondayOf(today);
 
   return (
     <div className="flex flex-col gap-5">
-      {grid.blocks.length > 1 && (
-        <label className="mx-4 flex items-center gap-3">
-          <CalendarDays size={18} className="text-muted" aria-hidden />
-          <span className="text-[14px] text-muted">Blocco</span>
-          <select
-            className="min-h-11 flex-1 rounded-xl border border-line bg-raised px-3 text-[16px]"
-            value={grid.blockStart}
-            onChange={(e) => setBlock(e.target.value)}
-          >
-            {grid.blocks.map((b) => (
-              <option key={b} value={b}>
-                dal {formatDateWithYear(b)}
-                {b === settings.blockStartDate ? ' (attuale)' : ''}
-              </option>
-            ))}
-          </select>
-        </label>
-      )}
       {grid.days.map((d) => (
-        <DayTable key={d.day.id} data={d} currentWeek={isCurrentBlock ? currentWeek : null} onCell={(row, week) => setCell({ day: d.day, row, week, blockStart: grid.blockStart, session: d.sessionsByWeek[week - 1] })} />
+        <DayTable key={d.day.id} data={d} thisWeek={thisWeek} onCell={(row, session) => setCell({ day: d.day, row, session })} onAdd={() => setAddFor(d.day)} />
       ))}
-      <p className="px-6 text-center text-[13px] text-muted">Ogni casella mostra la serie migliore della settimana. La freccia verde indica un miglioramento. Toccala per correggere le serie.</p>
+      <p className="px-6 text-center text-[13px] text-muted">Una colonna per ogni seduta, la più recente a destra. Ogni casella mostra la serie migliore. La freccia verde indica un miglioramento. Toccala per correggere le serie.</p>
       <CellEditorSheet target={cell} onClose={() => setCell(null)} />
+      <PastSessionSheet
+        day={addFor}
+        today={today}
+        onClose={() => setAddFor(null)}
+        onCreated={(id) => {
+          setAddFor(null);
+          navigate(`/sessione/${id}`);
+        }}
+      />
     </div>
   );
 }
 
-function DayTable({ data, currentWeek, onCell }: { data: GridDay; currentWeek: number | null; onCell: (row: GridRow, week: number) => void }) {
-  const { day, rows } = data;
+/** The newest session is the last column: start scrolled to it. */
+function scrollToNewest(el: HTMLDivElement | null): void {
+  if (el) el.scrollLeft = el.scrollWidth;
+}
+
+function DayTable({ data, thisWeek, onCell, onAdd }: { data: GridDay; thisWeek: string; onCell: (row: GridRow, session: Session) => void; onAdd: () => void }) {
+  const { day, rows, sessions, total } = data;
   return (
     <section style={accentStyle(day.type)} aria-labelledby={`grid-${day.id}`}>
       <h2 id={`grid-${day.id}`} className="mb-2.5 flex items-center gap-3 px-4 text-[20px] font-extrabold">
@@ -127,95 +124,132 @@ function DayTable({ data, currentWeek, onCell }: { data: GridDay; currentWeek: n
           <span className="text-[14px] font-extrabold">{day.title.trim().charAt(0).toUpperCase()}</span>
         </IconTile>
         {day.title}
-        <span className="text-[13px] font-medium text-muted">{day.type === 'upper' ? 'parte alta' : 'parte bassa'}</span>
+        <span className="text-[13px] font-medium text-muted">{total === 0 ? 'nessuna seduta' : total === 1 ? '1 seduta' : `${total} sedute`}</span>
       </h2>
       <div className="card-surface mx-4 overflow-hidden rounded-[22px]">
-        <div className="overflow-x-auto overscroll-x-contain">
-          <table className="w-max min-w-full border-separate border-spacing-0 text-[14px]">
-            <caption className="sr-only">
-              {day.title}: serie migliore per esercizio e settimana
-            </caption>
-            <thead>
-              <tr>
-                <th scope="col" className="sticky left-0 z-10 w-[132px] min-w-[132px] border-b border-line bg-surface px-3 py-2.5 text-left text-[12px] font-bold text-muted uppercase">
-                  Esercizio
-                </th>
-                {Array.from({ length: BLOCK_WEEKS }, (_, i) => (
-                  <th
-                    key={i}
-                    scope="col"
-                    className={cx(
-                      'w-[66px] min-w-[66px] border-b border-l border-line px-1 py-2.5 text-center text-[12px] font-bold tnum',
-                      currentWeek === i + 1 ? 'bg-[color-mix(in_srgb,var(--accent)_20%,var(--surface))] text-accent-ink' : 'text-muted',
-                    )}
-                  >
-                    Sett. {i + 1}
+        {sessions.length === 0 ? (
+          <p className="px-4 py-6 text-center text-[14px] text-muted">Quando fai {day.title}, i numeri compaiono qui, una colonna per seduta.</p>
+        ) : (
+          <div className="overflow-x-auto overscroll-x-contain" ref={scrollToNewest}>
+            <table className="w-max min-w-full border-separate border-spacing-0 text-[14px]">
+              <caption className="sr-only">{day.title}: serie migliore per esercizio e seduta</caption>
+              <thead>
+                <tr>
+                  <th scope="col" className="sticky left-0 z-10 w-[132px] min-w-[132px] border-b border-line bg-surface px-3 py-2.5 text-left text-[12px] font-bold text-muted uppercase">
+                    Esercizio
                   </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((row) => (
-                <tr key={`${row.exerciseKey}:${row.slotId ?? 'x'}`}>
-                  <th scope="row" className="sticky left-0 z-10 border-b border-line bg-surface px-3 py-1.5 text-left font-normal">
-                    <span className="flex items-start gap-1.5">
-                      <span className={cx('mt-px min-w-6 text-[12px] font-extrabold tnum', row.extra ? 'text-muted' : 'text-accent-ink')}>{row.label || '·'}</span>
-                      <span className={cx('line-clamp-2 text-[13px] leading-tight font-medium', row.extra && 'text-muted italic')}>{shortName(row.name)}</span>
-                    </span>
-                  </th>
-                  {row.cells.map((c, i) => {
-                    // Better than the last week with a number (more weight, or more reps at the same weight)?
-                    const before = row.cells.slice(0, i).reverse().find((x) => x.top);
-                    const up = !!c.top && !!before?.top && compareSets(c.top, before.top) > 0;
-                    return (
-                      <td
-                        key={i}
-                        className={cx(
-                          'border-b border-l border-line p-0',
-                          up ? 'bg-[color-mix(in_srgb,var(--success)_14%,transparent)]' : currentWeek === i + 1 && 'bg-[color-mix(in_srgb,var(--accent)_8%,transparent)]',
-                        )}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => onCell(row, i + 1)}
-                          className="pressable flex h-[56px] w-full flex-col items-center justify-center px-0.5 text-center"
-                          aria-label={`${row.name}, settimana ${i + 1}: ${c.top ? `${formatKg(c.top.weightKg)} kg per ${displayReps(c.top)}${up ? ', migliorato' : ''}` : c.skipped ? 'saltato' : 'vuoto'}. Modifica`}
-                        >
-                          {c.top ? (
-                            <>
-                              <span className="flex items-center gap-0.5 text-[14px] leading-tight font-extrabold tnum">
-                                {up && <ArrowUp size={11} strokeWidth={3.2} className="text-success-ink" aria-hidden />}
-                                <span>
-                                  {c.top.weightKg === null ? '—' : formatKg(c.top.weightKg)}
-                                  <span className="font-normal text-muted">×</span>
-                                  {displayReps(c.top)}
-                                </span>
-                              </span>
-                              {(c.pr || c.count > 1) && (
-                                <span className="mt-0.5 text-[10px] leading-none font-extrabold tnum">
-                                  {c.pr && <span className="rounded bg-[linear-gradient(135deg,var(--warm),var(--warm-2))] px-0.5 text-[#1b1305]">PR</span>}
-                                  {c.count > 1 && <span className="ml-0.5 text-muted">{c.count}s</span>}
-                                </span>
-                              )}
-                            </>
-                          ) : c.skipped ? (
-                            <span className="text-[12px] text-muted italic">saltato</span>
-                          ) : (
-                            <span className="text-muted/60" aria-hidden>
-                              ·
-                            </span>
-                          )}
-                        </button>
-                      </td>
-                    );
-                  })}
+                  {sessions.map((s) => (
+                    <th
+                      key={s.id}
+                      scope="col"
+                      className={cx(
+                        'w-[66px] min-w-[66px] border-b border-l border-line px-1 py-2.5 text-center text-[12px] font-bold tnum',
+                        s.date >= thisWeek ? 'bg-[color-mix(in_srgb,var(--accent)_20%,var(--surface))] text-accent-ink' : 'text-muted',
+                      )}
+                    >
+                      <span className="sr-only">{formatDateLong(s.date)}</span>
+                      <span aria-hidden>{formatDateShort(s.date)}</span>
+                    </th>
+                  ))}
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {rows.map((row) => (
+                  <tr key={`${row.exerciseKey}:${row.slotId ?? 'x'}`}>
+                    <th scope="row" className="sticky left-0 z-10 border-b border-line bg-surface px-3 py-1.5 text-left font-normal">
+                      <span className="flex items-start gap-1.5">
+                        <span className={cx('mt-px min-w-6 text-[12px] font-extrabold tnum', row.extra ? 'text-muted' : 'text-accent-ink')}>{row.label || '·'}</span>
+                        <span className={cx('line-clamp-2 text-[13px] leading-tight font-medium', row.extra && 'text-muted italic')}>{shortName(row.name)}</span>
+                      </span>
+                    </th>
+                    {row.cells.map((c, i) => {
+                      // Better than the last time with a number (more weight, or more reps at the same weight)?
+                      const before = row.cells.slice(0, i).reverse().find((x) => x.top);
+                      const up = !!c.top && !!before?.top && compareSets(c.top, before.top) > 0;
+                      return (
+                        <td
+                          key={c.session.id}
+                          className={cx(
+                            'border-b border-l border-line p-0',
+                            up ? 'bg-[color-mix(in_srgb,var(--success)_14%,transparent)]' : c.session.date >= thisWeek && 'bg-[color-mix(in_srgb,var(--accent)_8%,transparent)]',
+                          )}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => onCell(row, c.session)}
+                            className="pressable flex h-[56px] w-full flex-col items-center justify-center px-0.5 text-center"
+                            aria-label={`${row.name}, ${formatDateLong(c.session.date)}: ${c.top ? `${formatKg(c.top.weightKg)} kg per ${displayReps(c.top)}${up ? ', migliorato' : ''}` : c.skipped ? 'saltato' : 'vuoto'}. Modifica`}
+                          >
+                            {c.top ? (
+                              <>
+                                <span className="flex items-center gap-0.5 text-[14px] leading-tight font-extrabold tnum">
+                                  {up && <ArrowUp size={11} strokeWidth={3.2} className="text-success-ink" aria-hidden />}
+                                  <span>
+                                    {c.top.weightKg === null ? '—' : formatKg(c.top.weightKg)}
+                                    <span className="font-normal text-muted">×</span>
+                                    {displayReps(c.top)}
+                                  </span>
+                                </span>
+                                {(c.pr || c.count > 1) && (
+                                  <span className="mt-0.5 text-[10px] leading-none font-extrabold tnum">
+                                    {c.pr && <span className="rounded bg-[linear-gradient(135deg,var(--warm),var(--warm-2))] px-0.5 text-[#1b1305]">PR</span>}
+                                    {c.count > 1 && <span className="ml-0.5 text-muted">{c.count}s</span>}
+                                  </span>
+                                )}
+                              </>
+                            ) : c.skipped ? (
+                              <span className="text-[12px] text-muted italic">saltato</span>
+                            ) : (
+                              <span className="text-muted/60" aria-hidden>
+                                ·
+                              </span>
+                            )}
+                          </button>
+                        </td>
+                      );
+                    })}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        <div className="flex items-center justify-between gap-2 border-t border-line px-2 py-1">
+          {total > sessions.length ? <span className="px-2 text-[12px] text-muted">Ultime {sessions.length} di {total}</span> : <span />}
+          <Button variant="ghost" size="md" icon={<Plus size={18} aria-hidden />} onClick={onAdd} className="text-accent-ink">
+            Aggiungi una seduta passata
+          </Button>
         </div>
       </div>
     </section>
+  );
+}
+
+/** Pick the date of a workout I forgot to write down: it opens, ready to fill in. */
+function PastSessionSheet({ day, today, onClose, onCreated }: { day: Day | null; today: string; onClose: () => void; onCreated: (sessionId: string) => void }) {
+  const [date, setDate] = useState(today);
+  useEffect(() => {
+    if (day) setDate(today);
+  }, [day, today]);
+  if (!day) return null;
+  const valid = /^\d{4}-\d{2}-\d{2}$/.test(date) && date <= today;
+  return (
+    <Sheet
+      open={!!day}
+      onClose={onClose}
+      title={`Aggiungi una seduta di ${day.title}`}
+      footer={
+        <Button variant="primary" size="lg" block disabled={!valid} onClick={() => void createPastSession(day.key, date).then(onCreated)}>
+          Crea e inserisci le serie
+        </Button>
+      }
+    >
+      <label className="block">
+        <span className="mb-1.5 block px-1 text-[13px] font-semibold text-muted">Quando l’hai fatta?</span>
+        <input type="date" className={inputClass} value={date} max={today} onChange={(e) => setDate(e.target.value)} />
+      </label>
+      <p className="mt-3 px-1 text-[13px] text-muted">Se in quella data c’è già una seduta di {day.title}, si apre quella: niente doppioni.</p>
+    </Sheet>
   );
 }
 
@@ -245,7 +279,7 @@ function SessionsView() {
                   {!session.finishedAt && <span className="ml-2 text-[12px] font-bold text-warning-ink uppercase">in corso</span>}
                 </span>
                 <span className="block truncate text-[13px] text-muted tnum">
-                  {capitalize(`settimana ${session.week}`)} · {sets} serie{volume > 0 ? ` · ${formatVolume(volume)} kg` : ''}
+                  {capitalize(formatDateLong(session.date))} · {sets} serie{volume > 0 ? ` · ${formatVolume(volume)} kg` : ''}
                 </span>
               </span>
               <ChevronRight size={18} className="shrink-0 text-muted" aria-hidden />

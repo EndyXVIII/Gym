@@ -6,7 +6,7 @@
 import seedJson from '../data/seed.json';
 import { IMAGE_MATCHES } from '../data/exerciseImages';
 import { seedId, SETTINGS_ID } from './ids';
-import { addDays, DEFAULT_BLOCK_START, isSingleArmRest, parseRange, relabel, weekdayFromName } from './program';
+import { addDays, isSingleArmRest, mondayOf, parseRange, relabel, weekdayFromName } from './program';
 import { parseReps } from './format';
 import type { Day, DayType, Exercise, MuscleKey, Session, SetLog, Settings, Slot, SlotKind } from './types';
 
@@ -21,7 +21,8 @@ export interface SeedSlot {
   label: string;
   exerciseKey: string;
   name: string;
-  sets: [number, number];
+  /** Working sets, the same every session. */
+  sets: number;
   reps: string;
   rir: string;
   rest: string;
@@ -35,7 +36,7 @@ export interface SeedSlot {
 }
 
 export interface SeedData {
-  program: { name: string; athlete: string; blockWeeks: number; blockStartDateDefault: string; weekdayToDay: Record<string, string> };
+  program: { name: string; athlete: string; importWeekStart: string; weekdayToDay: Record<string, string> };
   library: { key: string; name: string; equipment: string; primary: string[]; secondary: string[]; imageHints: string[] }[];
   days: { key: string; dayNumber: number; title: string; weekday: string; type: DayType; estimatedMinutes: number; exercises: SeedSlot[] }[];
   week1ExtraLog: { dayKey: string; exerciseKey: string; week: number; raw: string; weightKg: number; reps: string; note: string }[];
@@ -48,6 +49,8 @@ export const SEED_TIME = '2026-11-16T00:00:00.000Z';
 /** Exercises that were the "a" of a superset get this rest now that they are done on their own. */
 export const FORMER_SUPERSET_REST_SECONDS = 90;
 export const SEED_VERSION = 1;
+/** The Monday of the first week I wrote down: the imported sessions are dated from it. */
+export const IMPORT_WEEK_START = '2026-11-16';
 
 export interface SeedRecords {
   settings: Settings;
@@ -60,14 +63,11 @@ export interface SeedRecords {
 
 const base = { updatedAt: SEED_TIME, deletedAt: null, _dirty: 1 as const };
 
-export function defaultSettings(name = 'Endi', blockStartDate = DEFAULT_BLOCK_START): Settings {
+export function defaultSettings(name = 'Endi'): Settings {
   return {
     ...base,
     id: SETTINGS_ID,
     name,
-    blockStartDate,
-    weekOverride: null,
-    extraSets: true,
     defaultLoadStepKg: 2.5,
     sound: true,
     theme: 'system',
@@ -87,8 +87,8 @@ function parseRaw(raw: string): { weightKg: number | null; reps: number | null }
 }
 
 export function buildSeed(seed: SeedData = SEED): SeedRecords {
-  const blockStart = seed.program.blockStartDateDefault || DEFAULT_BLOCK_START;
-  const settings = defaultSettings(seed.program.athlete || 'Endi', blockStart);
+  const importStart = mondayOf(seed.program.importWeekStart || IMPORT_WEEK_START);
+  const settings = defaultSettings(seed.program.athlete || 'Endi');
 
   const exercises: Exercise[] = seed.library.map((x) => {
     const match = IMAGE_MATCHES[x.key];
@@ -139,7 +139,7 @@ export function buildSeed(seed: SeedData = SEED): SeedRecords {
         label: e.label,
         exerciseKey: e.exerciseKey,
         name: e.name,
-        sets: [e.sets[0], e.sets[1]],
+        sets: e.sets,
         reps: e.reps,
         repsMin: range.min,
         repsMax: range.max,
@@ -158,8 +158,8 @@ export function buildSeed(seed: SeedData = SEED): SeedRecords {
     // Labels are 1..n in order. Ids still come from the sheet's own labels ("6a"), so they never change.
     slots.push(...relabel(daySlots));
 
-    // Week 1: one summary entry per exercise, dated on the day's weekday.
-    const date = addDays(blockStart, (weekday ?? 1) - 1);
+    // The first week I wrote down: one summary entry per exercise, dated on the day's weekday.
+    const date = addDays(importStart, (weekday ?? 1) - 1);
     const sessionId = wk1SessionId(d.key);
     const time = `${date}T12:00:00.000Z`;
     const skipped: string[] = [];
@@ -209,8 +209,9 @@ export function buildSeed(seed: SeedData = SEED): SeedRecords {
       ...base,
       id: sessionId,
       dayKey: d.key,
+      // Old block numbering: kept so this record is the same on every device, the app does not use it.
       week: 1,
-      blockStart,
+      blockStart: importStart,
       date,
       startedAt: time,
       finishedAt: time,

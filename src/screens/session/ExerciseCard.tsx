@@ -1,17 +1,18 @@
 import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { ArrowLeftRight, Check, ChevronDown, CopyCheck, Flame, History, Info, MoreHorizontal, Plus, Repeat2, RotateCcw, SkipForward, Target, Timer, Trash2, TrendingUp, Undo2 } from 'lucide-react';
-import { formatDateShort, formatRest, formatSet, roundToStep } from '../../lib/format';
+import { AlertTriangle, ArrowLeftRight, Check, ChevronDown, Flame, History, Info, MoreHorizontal, Plus, Repeat2, RotateCcw, SkipForward, Target, Timer, Trash2, TrendingUp, Undo2 } from 'lucide-react';
+import { formatDateShort, formatKg, formatRest, formatSet, roundToStep } from '../../lib/format';
 import { muscleGroup, muscleLabel } from '../../lib/muscles';
-import { performanceLabel, prefillFor, progressionHint, targetRir, topSet, type Performance } from '../../lib/program';
+import { displayReps, rirText, toSessionPerf, topSet, type Performance } from '../../lib/program';
 import { allWorkingDone, appendIndex, buildRows, warmupIndex, type SetRowModel } from '../../lib/sessionRows';
 import { addRow, deleteRow, fillRows, saveRow, setDone, setSkipped, setWarmup, type RowTarget, type RowValues } from '../../lib/sessionOps';
+import { copyLast, suggestNext, targetFor } from '../../lib/suggestion';
 import { restTimer } from '../../lib/timer';
 import { undoStore } from '../../lib/repo';
 import type { Exercise, Session, SetLog, Slot } from '../../lib/types';
 import { ActionSheet, type SheetAction } from '../../components/Sheet';
 import { Button, Card, Chip, cx, IconButton, IconTile } from '../../components/ui';
 import { toast } from '../../components/Toast';
-import { SET_GRID, SetRow } from './SetRow';
+import { SetRow } from './SetRow';
 
 export interface ExerciseCardProps {
   session: Session;
@@ -20,8 +21,9 @@ export interface ExerciseCardProps {
   exercise: Exercise | undefined;
   exerciseKey: string;
   logs: SetLog[];
-  last: Performance | null;
-  week: number;
+  /** The past sessions of this exercise (any day of the program), newest first: the first one is "l'ultima volta". */
+  history: Performance[];
+  /** Working sets of the exercise: fixed, the same every session. */
   planned: number;
   /** Rest started when a set is checked (0 = none). */
   restSeconds: number;
@@ -40,16 +42,20 @@ export interface ExerciseCardProps {
 }
 
 export const ExerciseCard = memo(function ExerciseCard(p: ExerciseCardProps) {
-  const { session, slot, exercise, exerciseKey, logs, last, week, planned, restSeconds, skipped, substitutedFrom, prs, loadStep, isCurrent } = p;
+  const { session, slot, exercise, exerciseKey, logs, history, planned, restSeconds, skipped, substitutedFrom, prs, loadStep, isCurrent } = p;
   const [menuOpen, setMenuOpen] = useState(false);
   const [rowMenu, setRowMenu] = useState<SetRowModel | null>(null);
 
   const repsMin = slot?.repsMin ?? 8;
   const repsMax = slot?.repsMax ?? 12;
-  const rows = useMemo(() => buildRows(logs, skipped ? 0 : planned, last, repsMin), [logs, skipped, planned, last, repsMin]);
+  const last = history[0] ?? null;
+  // The double progression: what to aim for today, from the sessions before this one.
+  const suggestion = useMemo(
+    () => suggestNext({ history: history.map(toSessionPerf), range: { min: repsMin, max: repsMax }, loadStepKg: loadStep }),
+    [history, repsMin, repsMax, loadStep],
+  );
+  const rows = useMemo(() => buildRows(logs, skipped ? 0 : planned, suggestion.targets, repsMin), [logs, skipped, planned, suggestion.targets, repsMin]);
   const name = substitutedFrom ? (exercise?.name ?? exerciseKey) : (slot?.name ?? exercise?.name ?? exerciseKey);
-  const hint = progressionHint(last, { min: repsMin, max: repsMax }, loadStep);
-  const lastLabel = last ? performanceLabel(last) : null;
   const complete = allWorkingDone(rows);
   const slotId = slot?.id ?? null;
 
@@ -102,30 +108,24 @@ export const ExerciseCard = memo(function ExerciseCard(p: ExerciseCardProps) {
   const doneRows = rows.filter((r) => r.done && !r.isWarmup);
   const best = topSet(doneRows.map((r) => ({ weightKg: r.weightKg, reps: r.reps })));
 
+  /** The sets that are not checked yet take the target of the suggestion. */
+  const applyTargets = () => {
+    if (!suggestion.targets) return;
+    void fillRows(
+      unchecked.map((r) => ({ target: target(r), values: targetFor(suggestion.targets, (r.workingNumber ?? 1) - 1) ?? { weightKg: null, reps: repsMin } })),
+      'Suggerimento applicato',
+    );
+  };
+
+  /** "Come l'ultima volta": set n takes what set n was last time (the extra sets copy the last one). */
   const applyLast = () => {
-    if (!last) return;
+    const sets = copyLast(last ? toSessionPerf(last) : null);
+    if (!sets) return;
     void fillRows(
-      unchecked.map((r) => ({ target: target(r), values: prefillFor(last, (r.workingNumber ?? 1) - 1) })),
-      'Valori dell’ultima volta',
+      unchecked.map((r) => ({ target: target(r), values: targetFor(sets, (r.workingNumber ?? 1) - 1)! })),
+      'Come l’ultima volta',
     );
-  };
-
-  const copyLastToAll = () => {
-    const top = last ? topSet(last.sets) : null;
-    if (!top) return;
-    void fillRows(
-      unchecked.map((r) => ({ target: target(r), values: { weightKg: top.weightKg, reps: top.reps } })),
-      'Ultima volta su tutte le serie',
-    );
-    toast.show(`${formatSet(top.weightKg, top.reps)} su tutte le serie`, { actionLabel: 'Annulla', onAction: undoLast });
-  };
-
-  const applyHint = () => {
-    if (hint.kind === 'first') return;
-    void fillRows(
-      unchecked.map((r) => ({ target: target(r), values: { weightKg: hint.weightKg, reps: hint.reps } })),
-      'Obiettivo applicato',
-    );
+    toast.show('Come l’ultima volta', { actionLabel: 'Annulla', onAction: undoLast });
   };
 
   const addSet = () => {
@@ -169,7 +169,6 @@ export const ExerciseCard = memo(function ExerciseCard(p: ExerciseCardProps) {
 
   const menu: SheetAction[] = [
     { label: 'Aggiungi riscaldamento', icon: <Flame size={20} />, onSelect: addWarmup, description: 'Non conta nelle serie e nei totali' },
-    { label: 'Copia ultima volta su tutte le serie', icon: <CopyCheck size={20} />, onSelect: copyLastToAll, disabled: !last },
     ...(slot
       ? [
           substitutedFrom
@@ -266,7 +265,10 @@ export const ExerciseCard = memo(function ExerciseCard(p: ExerciseCardProps) {
               <Chip icon={<Repeat2 size={14} aria-hidden />}>
                 {planned} × {slot.reps}
               </Chip>
-              <Chip icon={<Target size={14} aria-hidden />}>RIR {targetRir(slot.rir, slot.kind, week)}</Chip>
+              <Chip icon={<Target size={14} aria-hidden />}>
+                <span title={rirText(slot.rir)}>RIR {slot.rir}</span>
+                <span className="sr-only"> ({rirText(slot.rir)})</span>
+              </Chip>
               {slot.restSeconds > 0 && <Chip icon={<Timer size={14} aria-hidden />}>Recupero {formatRest(slot.restSeconds)}</Chip>}
               {slot.singleArm && <Chip tone="warning">un braccio alla volta</Chip>}
             </div>
@@ -287,52 +289,72 @@ export const ExerciseCard = memo(function ExerciseCard(p: ExerciseCardProps) {
             </ul>
           )}
 
-          <div className="mt-3 flex flex-col gap-1.5 px-3">
-            {lastLabel && last ? (
-              <button
-                type="button"
-                onClick={applyLast}
-                className="pressable flex min-h-14 w-full items-center gap-3 rounded-[20px] bg-raised px-3 text-left"
-                aria-label={`Ultima volta: ${formatSet(lastLabel.weightKg, lastLabel.reps)}. Tocca per inserire questi valori`}
-              >
-                <IconTile tone="slate" size={34}>
-                  <History size={17} />
-                </IconTile>
-                <span className="min-w-0 flex-1 text-[15px]">
-                  Ultima volta: <span className="font-extrabold tnum">{formatSet(lastLabel.weightKg, lastLabel.reps)}</span>
-                  {last.sets.length > 1 && <span className="text-muted tnum"> · {last.sets.length} serie</span>}
-                </span>
-                <span className="shrink-0 text-[13px] text-muted">{formatDateShort(last.session.date)}</span>
-              </button>
+          <div role="group" className="mt-3 flex flex-col gap-2 px-3" aria-label={`Ultima volta e suggerimento: ${name}`}>
+            {last ? (
+              <div data-testid="last-time" className="rounded-[20px] bg-raised p-3">
+                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+                  <p className="flex items-center gap-2 text-[13px] font-bold tracking-wide text-muted uppercase">
+                    <History size={16} aria-hidden /> Ultima volta
+                  </p>
+                  {!complete && (
+                    <Button variant="secondary" size="md" className="px-3.5 text-[14px]" onClick={applyLast} data-testid="copy-last">
+                      Come l’ultima volta
+                    </Button>
+                  )}
+                </div>
+                <ul className="mt-2 flex flex-wrap items-center gap-1.5" aria-label={`Serie dell’ultima volta, ${formatDateShort(last.session.date)}`}>
+                  {last.sets.map((l, i) => (
+                    <li key={l.id} className="rounded-xl bg-[color-mix(in_srgb,var(--text)_8%,transparent)] px-2.5 py-1 text-[15px] font-extrabold tnum">
+                      <span className="sr-only">Serie {i + 1}: </span>
+                      {l.weightKg === null ? '—' : formatKg(l.weightKg)}
+                      <span className="font-normal text-muted"> × </span>
+                      {displayReps(l)}
+                    </li>
+                  ))}
+                  <li className="ml-1 text-[13px] font-semibold text-muted tnum">{formatDateShort(last.session.date)}</li>
+                </ul>
+              </div>
             ) : (
-              <p className="flex min-h-10 items-center gap-2.5 px-1 text-[14px] text-muted">
+              <p data-testid="last-time" className="flex min-h-10 items-center gap-2.5 px-1 text-[14px] text-muted">
                 <History size={18} aria-hidden /> Nessuno storico: prima volta.
               </p>
             )}
-            {hint.kind !== 'first' ? (
+
+            {suggestion.kind === 'first' ? (
+              <p data-testid="suggestion" className="px-1 text-[14px] text-muted">
+                {suggestion.headline}
+              </p>
+            ) : (
               <button
                 type="button"
-                onClick={applyHint}
-                className="pressable grad-accent-soft flex min-h-12 w-full items-center gap-2.5 rounded-[18px] px-3 text-left"
-                aria-label={`${hint.text}. Tocca per applicarlo alle serie non fatte`}
+                data-testid="suggestion"
+                data-kind={suggestion.kind}
+                onClick={applyTargets}
+                disabled={complete}
+                className="pressable grad-accent-soft flex min-h-14 w-full items-center gap-3 rounded-[18px] px-3 py-2 text-left disabled:opacity-70"
+                aria-label={`Suggerimento: ${suggestion.headline}${suggestion.detail ? `, ${suggestion.detail}` : ''}. Tocca per applicarlo alle serie non fatte`}
               >
-                <TrendingUp size={18} className="shrink-0 text-accent-ink" aria-hidden />
-                <span className="text-[14px] font-semibold text-accent-ink">{hint.text}</span>
+                <TrendingUp size={20} className="shrink-0 text-accent-ink" aria-hidden />
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[15px] leading-snug font-bold text-accent-ink">{suggestion.headline}</span>
+                  {suggestion.detail && <span className="block text-[14px] leading-snug font-semibold text-ink tnum">{suggestion.detail}</span>}
+                </span>
               </button>
-            ) : (
-              <p className="px-1 text-[14px] text-muted">{hint.text}</p>
+            )}
+
+            {suggestion.stallWarning && (
+              <p
+                data-testid="stall-warning"
+                role="note"
+                className="flex items-start gap-2.5 rounded-[18px] bg-[color-mix(in_srgb,var(--warning)_14%,transparent)] px-3 py-2.5 text-[14px] leading-snug font-semibold text-warning-ink"
+              >
+                <AlertTriangle size={18} className="mt-0.5 shrink-0" aria-hidden />
+                {suggestion.stallWarning}
+              </p>
             )}
           </div>
 
           <div className="mt-3 px-1.5 pb-1">
-            {rows.length > 0 && (
-              <div className={cx(SET_GRID, 'px-0.5 pb-1 text-[12px] font-bold tracking-wide text-muted uppercase')} aria-hidden>
-                <span className="text-center">Serie</span>
-                <span className="col-span-3 text-center">Peso (kg)</span>
-                <span className="text-center">Rip.</span>
-                <span />
-              </div>
-            )}
             <div className="flex flex-col gap-1.5">
               {rows.map((r) => (
                 <SetRow key={r.key} row={r} step={loadStep} isPr={!!r.log && prs.has(r.log.id)} onSave={onSave} onToggle={onToggle} onMenu={setRowMenu} exerciseName={name} />

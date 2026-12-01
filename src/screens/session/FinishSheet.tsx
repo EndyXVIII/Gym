@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { Clock3, Dumbbell, Layers, Trophy } from 'lucide-react';
-import { formatDuration, formatSet, formatVolume } from '../../lib/format';
+import { formatDateShort, formatDuration, formatSet, formatVolume } from '../../lib/format';
 import { loadWeekMuscles } from '../../lib/muscleQueries';
 import { creditsFor, FULL_AT_SESSION, FULL_AT_WEEK } from '../../lib/muscleStats';
 import { isWorkingDone, volumeKg } from '../../lib/program';
@@ -55,7 +55,8 @@ export function FinishSheet({
   const finish = mode === 'finish';
 
   const sessionCredits = useMemo(() => creditsFor(logs, exercises), [logs, exercises]);
-  const week = useLiveQuery(() => (open ? loadWeekMuscles(session.blockStart, session.week) : undefined), [open, session.blockStart, session.week]);
+  // The calendar week (Monday to Sunday) of the workout.
+  const week = useLiveQuery(() => (open ? loadWeekMuscles(session.date, session.date) : undefined), [open, session.date]);
 
   return (
     <Sheet
@@ -93,7 +94,7 @@ export function FinishSheet({
           </IconTile>
           <p className="mt-3 text-[28px] leading-tight font-extrabold">{finish ? (working.length > 0 ? 'Ottimo lavoro!' : 'Nessuna serie fatta') : 'Com’è andata'}</p>
           <p className="mt-1 text-[14px] text-muted">
-            {day?.title ?? 'Allenamento'} · settimana {session.week}
+            {day?.title ?? 'Allenamento'} · {formatDateShort(session.date)}
           </p>
         </section>
 
@@ -116,7 +117,7 @@ export function FinishSheet({
           />
           {scope === 'week' && week && (
             <p className="mt-3 text-[13px] text-muted tnum">
-              Settimana {week.week}: {week.sessions.length === 1 ? '1 allenamento' : `${week.sessions.length} allenamenti`}, {week.sets} serie
+              Settimana dal {formatDateShort(week.from)} al {formatDateShort(week.to)}: {week.sessions.length === 1 ? '1 allenamento' : `${week.sessions.length} allenamenti`}, {week.sets} serie
               {week.prev ? ' · le frecce confrontano con la settimana prima' : ''}
             </p>
           )}

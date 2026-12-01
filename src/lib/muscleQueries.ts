@@ -1,7 +1,7 @@
 import { db } from './db';
-import { loadDays, loadExerciseMap, loadSettings } from './queries';
+import { loadDays, loadExerciseMap } from './queries';
 import { creditsFor, sumCredits, type MuscleCredits } from './muscleStats';
-import { addDays, BLOCK_WEEKS, dateInBlock, isWorkingDone, sessionSortKey } from './program';
+import { addDays, isWorkingDone, mondayOf, sessionSortKey } from './program';
 import type { Day, ISODate, Session, SetLog } from './types';
 
 const alive = <T extends { deletedAt: string | null }>(rows: T[]) => rows.filter((r) => !r.deletedAt);
@@ -15,28 +15,28 @@ export interface WeekSessionMuscles {
 }
 
 export interface WeekMuscles {
-  blockStart: ISODate;
-  /** All blocks that have sessions, newest first (always includes the current one). */
-  blocks: ISODate[];
-  week: number;
+  /** Monday of the calendar week (Monday to Sunday). */
   from: ISODate;
+  /** Sunday of the same week. */
   to: ISODate;
   sessions: WeekSessionMuscles[];
   credits: MuscleCredits;
   sets: number;
-  /** The week before, in the same block (null in week 1). */
+  /** The calendar week before, null if it had no workouts. */
   prev: MuscleCredits | null;
-  /** Weeks 1-7 of this block that have working sets. */
-  weeksWithData: number[];
+  /** Mondays of the weeks that have working sets, newest first; the current week is always there. */
+  weeks: ISODate[];
 }
 
-/** The muscles hit in one week of a block, in total and per session. */
-export async function loadWeekMuscles(blockStartArg: ISODate | null, week: number): Promise<WeekMuscles> {
-  const settings = await loadSettings();
+/**
+ * The muscles hit in one calendar week (Monday to Sunday), in total and per session.
+ * `from` is any date of the week (or null for the week of `today`).
+ */
+export async function loadWeekMuscles(from: ISODate | null, today: ISODate): Promise<WeekMuscles> {
+  const monday = mondayOf(from ?? today);
+  const sunday = addDays(monday, 6);
   const [days, sessionsAll, logsAll, exercises] = await Promise.all([loadDays(), db.sessions.toArray(), db.setLogs.toArray(), loadExerciseMap()]);
   const sessions = alive(sessionsAll);
-  const blocks = [...new Set([settings.blockStartDate, ...sessions.map((s) => s.blockStart)])].sort().reverse();
-  const blockStart = blockStartArg && blocks.includes(blockStartArg) ? blockStartArg : settings.blockStartDate;
   const dayByKey = new Map((await db.days.toArray()).map((d) => [d.key, d]));
   for (const d of days) dayByKey.set(d.key, d);
 
@@ -50,24 +50,19 @@ export async function loadWeekMuscles(blockStartArg: ISODate | null, week: numbe
     const logs = logsBySession.get(s.id) ?? [];
     return { session: s, day: dayByKey.get(s.dayKey), credits: creditsFor(logs, exercises), sets: logs.length };
   };
-  const inBlock = sessions.filter((s) => s.blockStart === blockStart);
-  const byWeek = (w: number) => inBlock.filter((s) => s.week === w).map(perSession).filter((x) => x.sets > 0);
+  const inWeek = (a: ISODate, b: ISODate) => sessions.filter((s) => s.date >= a && s.date <= b).map(perSession).filter((x) => x.sets > 0);
 
-  const current = byWeek(week).sort((a, b) => sessionSortKey(a.session).localeCompare(sessionSortKey(b.session)));
-  const previous = week > 1 ? byWeek(week - 1) : [];
-  const weeksWithData = Array.from({ length: BLOCK_WEEKS }, (_, i) => i + 1).filter((w) => byWeek(w).length > 0);
-  const from = dateInBlock(blockStart, week, 1);
+  const current = inWeek(monday, sunday).sort((a, b) => sessionSortKey(a.session).localeCompare(sessionSortKey(b.session)));
+  const previous = inWeek(addDays(monday, -7), addDays(monday, -1));
+  const weeks = [...new Set([mondayOf(today), ...sessions.filter((s) => (logsBySession.get(s.id)?.length ?? 0) > 0).map((s) => mondayOf(s.date))])].sort().reverse();
 
   return {
-    blockStart,
-    blocks,
-    week,
-    from,
-    to: addDays(from, 6),
+    from: monday,
+    to: sunday,
     sessions: current,
     credits: sumCredits(current.map((x) => x.credits)),
     sets: current.reduce((n, x) => n + x.sets, 0),
-    prev: week > 1 ? sumCredits(previous.map((x) => x.credits)) : null,
-    weeksWithData,
+    prev: previous.length > 0 ? sumCredits(previous.map((x) => x.credits)) : null,
+    weeks,
   };
 }

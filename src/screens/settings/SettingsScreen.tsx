@@ -1,15 +1,12 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { CalendarRange, Database, Dumbbell, Download, ExternalLink, FileSpreadsheet, Info, Palette, Settings2, Upload, UserRound, Volume2 } from 'lucide-react';
+import { Database, Dumbbell, Download, ExternalLink, FileSpreadsheet, Info, Palette, Settings2, Upload, UserRound, Volume2 } from 'lucide-react';
 import { useSettings } from '../../app/SettingsContext';
-import { updateSettings, startNewBlock } from '../../lib/settingsOps';
-import { BLOCK_WEEKS, weekInfo } from '../../lib/program';
-import { useToday } from '../../lib/hooks';
+import { updateSettings } from '../../lib/settingsOps';
 import { backupFileName, buildCsv, buildExport, importBackup, ImportError, saveFile } from '../../lib/exportImport';
 import { softBeep, unlockAudio } from '../../lib/feedback';
-import { capitalize, formatDateLong, formatKg } from '../../lib/format';
+import { formatKg } from '../../lib/format';
 import { REPDB_CREDIT, REPDB_URL } from '../../data/exerciseImages';
 import { Button, Card, cx, IconTile, inputClass, ScreenHeader, Segmented, Switch, type Tone } from '../../components/ui';
-import { ConfirmSheet } from '../../components/Sheet';
 import { SyncDot } from '../../components/SyncDot';
 import { toast } from '../../components/Toast';
 import { AccountSection } from './AccountSection';
@@ -18,10 +15,7 @@ const STEPS = [0.5, 1, 1.25, 2, 2.5, 5];
 
 export default function SettingsScreen() {
   const settings = useSettings();
-  const today = useToday();
-  const w = weekInfo(settings, today);
   const [name, setName] = useState(settings.name);
-  const [confirmBlock, setConfirmBlock] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   useEffect(() => setName(settings.name), [settings.name]);
 
@@ -66,51 +60,6 @@ export default function SettingsScreen() {
                 onBlur={() => name.trim() && name !== settings.name && void updateSettings({ name: name.trim() })}
               />
             </label>
-          </Row>
-        </Section>
-
-        <Section title={`Blocco di ${BLOCK_WEEKS} settimane`} icon={<CalendarRange size={16} />} tone="pink">
-          <Row>
-            <label className="block">
-              <span className="mb-1.5 block text-[13px] font-medium text-muted">Inizio del blocco (lunedì)</span>
-              <input
-                type="date"
-                className={inputClass}
-                value={settings.blockStartDate}
-                onChange={(e) => e.target.value && void updateSettings({ blockStartDate: e.target.value })}
-              />
-            </label>
-            <p className="mt-2 text-[13px] text-muted">{capitalize(formatDateLong(settings.blockStartDate))}</p>
-          </Row>
-          <Row>
-            <label className="block">
-              <span className="mb-1.5 block text-[13px] font-medium text-muted">Settimana corrente</span>
-              <select
-                className={inputClass}
-                value={settings.weekOverride ?? ''}
-                onChange={(e) => void updateSettings({ weekOverride: e.target.value ? Number(e.target.value) : null })}
-              >
-                <option value="">Automatica: settimana {Math.min(BLOCK_WEEKS, Math.max(1, w.calendar))}</option>
-                {Array.from({ length: BLOCK_WEEKS }, (_, i) => i + 1).map((n) => (
-                  <option key={n} value={n}>
-                    Settimana {n}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </Row>
-          <Row>
-            <Switch
-              label="Serie extra"
-              description="Settimane 4-6: usa il secondo numero dove c’è la freccia (3 → 4, 0 → 3)"
-              checked={settings.extraSets}
-              onChange={(v) => void updateSettings({ extraSets: v })}
-            />
-          </Row>
-          <Row>
-            <Button variant="secondary" block onClick={() => setConfirmBlock(true)}>
-              Inizia un nuovo blocco
-            </Button>
           </Row>
         </Section>
 
@@ -189,7 +138,7 @@ export default function SettingsScreen() {
                 e.target.value = '';
               }}
             />
-            <p className="mt-2 text-[13px] text-muted">L’importazione unisce i dati: tiene sempre la versione modificata per ultima. Le foto non sono nel backup JSON.</p>
+            <p className="mt-2 text-[13px] text-muted">Il JSON contiene tutto (esercizi, giorni, serie, sedute, pesi, impostazioni) con gli stessi id: è il backup completo. L’importazione unisce i dati e si può ripetere senza creare doppioni, tenendo sempre la versione modificata per ultima. Le foto non sono nel backup JSON.</p>
           </Row>
         </Section>
 
@@ -210,21 +159,10 @@ export default function SettingsScreen() {
             <p className="mt-1 text-[13px] leading-relaxed text-muted">
               Illustrazioni degli esercizi dal dataset gratuito RepDB (licenza RepDB Free Tier), usate solo dentro l’app. Mappe muscolari disegnate per Scheda. Icone: Lucide (ISC).
             </p>
-            <p className="mt-2 text-[13px] leading-relaxed text-muted">Il programma, le note degli esercizi e i numeri della settimana 1 vengono dalla mia scheda.</p>
+            <p className="mt-2 text-[13px] leading-relaxed text-muted">Il programma, le note degli esercizi e i primi numeri vengono dalla mia scheda.</p>
           </Row>
         </Section>
       </div>
-      <ConfirmSheet
-        open={confirmBlock}
-        onClose={() => setConfirmBlock(false)}
-        title="Iniziare un nuovo blocco?"
-        text="Stesso programma, storico conservato. La data di inizio passa al prossimo lunedì e si riparte dalla settimana 1."
-        confirmLabel="Inizia un nuovo blocco"
-        onConfirm={async () => {
-          const start = await startNewBlock(today);
-          toast.show(`Nuovo blocco dal ${formatDateLong(start)}`, { tone: 'success' });
-        }}
-      />
     </div>
   );
 }

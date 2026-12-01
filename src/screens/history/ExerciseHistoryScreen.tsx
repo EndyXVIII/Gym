@@ -4,14 +4,14 @@ import { useLocation } from 'wouter';
 import { ChevronLeft, ChevronRight, Pencil, StickyNote } from 'lucide-react';
 import { loadExerciseHistory } from '../../lib/exerciseHistory';
 import { muscleGroup, muscleLabel } from '../../lib/muscles';
-import { displayReps, isWorkingDone, volumeKg } from '../../lib/program';
-import { capitalize, formatDateLong, formatKg, formatVolume } from '../../lib/format';
+import { displayReps, isWorkingDone, mondayOf, volumeKg } from '../../lib/program';
+import { capitalize, formatDateLong, formatDateShort, formatKg, formatVolume } from '../../lib/format';
 import { accentStyle, Badge, Card, Chip, cx, EmptyState, IconButton, ScreenSkeleton } from '../../components/ui';
 import { Sparkline } from '../../components/Sparkline';
 import { ExerciseThumb } from '../../components/ExerciseThumb';
 import { ExerciseEditorSheet } from '../program/ExerciseEditorSheet';
 
-/** Full log of one exercise, every day it was done, by block and week. */
+/** Full log of one exercise, every day it was done, newest first, grouped by calendar week. */
 export default function ExerciseHistoryScreen({ exerciseKey }: { exerciseKey: string }) {
   const data = useLiveQuery(() => loadExerciseHistory(exerciseKey), [exerciseKey]);
   const [, navigate] = useLocation();
@@ -68,13 +68,13 @@ export default function ExerciseHistoryScreen({ exerciseKey }: { exerciseKey: st
         ) : (
           <ol className="flex flex-col gap-2">
             {entries.map(({ session, day, logs }, i) => {
-              const newWeek = i === 0 || entries[i - 1].session.week !== session.week || entries[i - 1].session.blockStart !== session.blockStart;
+              const newWeek = i === 0 || mondayOf(entries[i - 1].session.date) !== mondayOf(session.date);
               const working = logs.filter(isWorkingDone);
               return (
                 <li key={session.id}>
                   {newWeek && (
                     <p className="mt-2 mb-2 px-1 text-[13px] font-semibold tracking-[0.06em] text-muted uppercase">
-                      Settimana {session.week}
+                      Settimana dal {formatDateShort(mondayOf(session.date))}
                     </p>
                   )}
                   <button type="button" onClick={() => navigate(`/sessione/${session.id}`)} className="pressable w-full rounded-[18px] border border-line bg-surface p-3 text-left" style={accentStyle(day?.type)}>
@@ -105,7 +105,7 @@ export default function ExerciseHistoryScreen({ exerciseKey }: { exerciseKey: st
                       <span className="mt-2 flex items-start gap-1.5 text-[12px] text-muted">
                         <StickyNote size={14} className="mt-px shrink-0" aria-hidden />
                         <span>
-                          {logs.find((l) => l.isSummary)?.rawText && <>Settimana 1, scritto «{logs.find((l) => l.isSummary)!.rawText}». </>}
+                          {logs.find((l) => l.isSummary)?.rawText && <>Dati iniziali, scritto «{logs.find((l) => l.isSummary)!.rawText}». </>}
                           {logs.filter((l) => l.note).map((l) => (
                             <span key={l.id} lang="en">
                               {l.note}{' '}

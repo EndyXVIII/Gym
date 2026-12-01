@@ -32,15 +32,15 @@ describe('seed import', () => {
     await ensureSeeded();
     const after = await Promise.all([db.exercises.count(), db.slots.count(), db.setLogs.count(), db.sessions.count()]);
     expect(after).toEqual(before);
-    expect(before).toEqual([28, 33, 25, 4]);
+    expect(before).toEqual([28, 34, 25, 4]);
   });
 
   it('never overwrites a record that is already there', async () => {
     const id = slotSeedId('upper-a', '1');
-    await updateSlot(id, { sets: [4, 4] });
+    await updateSlot(id, { sets: 4 });
     await db.meta.delete('seedVersion');
     await ensureSeeded();
-    expect((await db.slots.get(id))!.sets).toEqual([4, 4]);
+    expect((await db.slots.get(id))!.sets).toBe(4);
   });
 });
 
@@ -69,7 +69,7 @@ describe('program editor', () => {
   it('changing sets or reps never deletes past logs', async () => {
     const before = await db.setLogs.count();
     const id = slotSeedId('upper-a', '2');
-    await updateSlot(id, { sets: [2, 2], reps: '8-12' });
+    await updateSlot(id, { sets: 2, reps: '8-12' });
     const slot = (await db.slots.get(id))!;
     expect([slot.repsMin, slot.repsMax]).toEqual([8, 12]);
     expect(await db.setLogs.count()).toBe(before);
@@ -79,7 +79,7 @@ describe('program editor', () => {
   it('reordering renumbers the exercises 1..n', async () => {
     const ids = (await db.slots.where('dayKey').equals('upper-a').toArray()).sort((a, b) => a.position - b.position).map((s) => s.id);
     // Drag the last exercise (Bayesian curl) to the top.
-    await reorderSlots('upper-a', [ids[6], ...ids.slice(0, 6)]);
+    await reorderSlots('upper-a', [ids[7], ...ids.slice(0, 7)]);
     expect(await labels('upper-a')).toEqual([
       '1:bayesian-cable-curl',
       '2:bench-press',
@@ -88,8 +88,9 @@ describe('program editor', () => {
       '5:pec-deck',
       '6:cable-lateral-raise',
       '7:overhead-cable-triceps-extension',
+      '8:cable-pushdown',
     ]);
-    expect((await db.slots.get(ids[6]))!.restSeconds).toBe(60); // its rest does not change
+    expect((await db.slots.get(ids[7]))!.restSeconds).toBe(60); // its rest does not change
   });
 
   it('adds a fifth day with a weekday, deletes it softly', async () => {

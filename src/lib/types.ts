@@ -87,8 +87,8 @@ export interface Slot extends SyncFields {
   exerciseKey: string;
   /** Display name in this slot, e.g. "Bench press (barbell, flat)". */
   name: string;
-  /** [weeks 1-3, from week 4]. [0, 3] = hidden until week 4. */
-  sets: [number, number];
+  /** Working sets, fixed for this exercise (no weeks, no blocks). */
+  sets: number;
   reps: string;
   repsMin: number;
   repsMax: number;
@@ -108,9 +108,10 @@ export interface Slot extends SyncFields {
 
 export interface Session extends SyncFields {
   dayKey: string;
-  week: number;
-  /** blockStartDate of the block this session belongs to. */
-  blockStart: ISODate;
+  /** @deprecated Old block numbering. Kept in saved data and backups, never written for new sessions, not used by the app. */
+  week?: number;
+  /** @deprecated Same as `week`: the start date of the old block. */
+  blockStart?: ISODate;
   date: ISODate;
   startedAt: ISOTime | null;
   finishedAt: ISOTime | null;
@@ -143,11 +144,13 @@ export type ThemePref = 'system' | 'dark' | 'light';
 
 export interface Settings extends SyncFields {
   name: string;
-  blockStartDate: ISODate;
-  /** 1..6, or null to follow the calendar. */
-  weekOverride: number | null;
-  /** "Serie extra": use the second number of `sets` in weeks 4-6. */
-  extraSets: boolean;
+  /** @deprecated Old block settings. Kept in saved data, not used by the app. */
+  blockStartDate?: ISODate;
+  /** @deprecated */
+  weekOverride?: number | null;
+  /** @deprecated */
+  extraSets?: boolean;
+  /** Smallest load jump, used by the "Sali a ..." suggestion when an exercise has no step of its own. */
   defaultLoadStepKg: number;
   sound: boolean;
   theme: ThemePref;

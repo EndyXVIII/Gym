@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { ExternalLink, StickyNote } from 'lucide-react';
 import { equipmentLabel, muscleLabel } from '../lib/muscles';
 import { formatKg } from '../lib/format';
+import { rirText } from '../lib/program';
 import type { Exercise, Slot } from '../lib/types';
 import { Sheet } from './Sheet';
 import { Chip } from './ui';
@@ -49,6 +50,14 @@ export function ExerciseDetailSheet({
 
       {exercise && (
         <dl className="mt-5 grid grid-cols-2 gap-x-6 gap-y-3">
+          {slot && slot.exerciseKey === exercise.key && (
+            <div className="col-span-2">
+              <dt className="text-[13px] font-medium text-muted">Nel programma (sempre uguale)</dt>
+              <dd className="text-[15px] tnum">
+                {slot.sets} serie × {slot.reps} ripetizioni · {rirText(slot.rir)}
+              </dd>
+            </div>
+          )}
           <div className="col-span-2">
             <dt className="mb-1.5 text-[13px] font-medium text-muted">Muscoli principali</dt>
             <dd className="flex flex-wrap gap-1.5">

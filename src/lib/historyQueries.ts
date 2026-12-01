@@ -1,12 +1,12 @@
 import { db } from './db';
-import { loadDays, loadExerciseMap, loadSettings, loadSlots } from './queries';
-import { BLOCK_WEEKS, isWorkingDone, personalRecords, sessionSortKey, topSet, volumeKg } from './program';
+import { loadDays, loadExerciseMap, loadSlots } from './queries';
+import { isWorkingDone, personalRecords, sessionSortKey, topSet, volumeKg } from './program';
 import type { Day, Exercise, Session, SetLog } from './types';
 
 const alive = <T extends { deletedAt: string | null }>(rows: T[]) => rows.filter((r) => !r.deletedAt);
 
 export interface GridCell {
-  session: Session | null;
+  session: Session;
   top: SetLog | null;
   /** Working sets done for this exercise in that session. */
   count: number;
@@ -21,24 +21,31 @@ export interface GridRow {
   name: string;
   /** Logged on this day but not in its program (old layout, substitutions). */
   extra: boolean;
+  /** One per session of the day, in the same order as `GridDay.sessions`. */
   cells: GridCell[];
 }
 
 export interface GridDay {
   day: Day;
   rows: GridRow[];
-  sessionsByWeek: (Session | null)[];
+  /** The latest sessions of this day, oldest first (the newest is the last column). */
+  sessions: Session[];
+  /** How many sessions of this day exist in total (the grid shows only the latest ones). */
+  total: number;
 }
 
 export interface HistoryGrid {
-  blockStart: string;
-  blocks: string[];
   days: GridDay[];
 }
 
-/** The Excel-like grid: one table per day, rows = exercises, columns = weeks 1-7, cells = top set. */
-export async function loadHistoryGrid(blockStartArg: string | null): Promise<HistoryGrid> {
-  const settings = await loadSettings();
+/** Columns of the grid: the latest sessions of each day. Older ones are in "Esercizi" and "Sessioni". */
+export const GRID_COLUMNS = 8;
+
+/**
+ * The Excel-like grid: one table per day, rows = exercises, one column per session (by date,
+ * oldest to newest), cells = the best set. No weeks and no blocks: just what was done and when.
+ */
+export async function loadHistoryGrid(): Promise<HistoryGrid> {
   const [days, slots, sessionsAll, logsAll, exercises] = await Promise.all([
     loadDays(),
     loadSlots(),
@@ -48,8 +55,6 @@ export async function loadHistoryGrid(blockStartArg: string | null): Promise<His
   ]);
   const sessions = alive(sessionsAll);
   const logs = alive(logsAll);
-  const blocks = [...new Set([settings.blockStartDate, ...sessions.map((s) => s.blockStart)])].sort().reverse();
-  const blockStart = blockStartArg && blocks.includes(blockStartArg) ? blockStartArg : settings.blockStartDate;
 
   const sessionMap = new Map(sessions.map((s) => [s.id, s]));
   const prs = personalRecords(logs, sessionMap);
@@ -63,23 +68,19 @@ export async function loadHistoryGrid(blockStartArg: string | null): Promise<His
 
   const out: GridDay[] = days.map((day) => {
     const daySlots = slots.filter((s) => s.dayKey === day.key);
-    const daySessions = sessions.filter((s) => s.dayKey === day.key && s.blockStart === blockStart);
-    const sessionsByWeek: (Session | null)[] = Array.from({ length: BLOCK_WEEKS }, (_, i) => {
-      const inWeek = daySessions.filter((s) => s.week === i + 1).sort((a, b) => sessionSortKey(b).localeCompare(sessionSortKey(a)));
-      return inWeek[0] ?? null;
-    });
+    const all = sessions.filter((s) => s.dayKey === day.key).sort((a, b) => sessionSortKey(a).localeCompare(sessionSortKey(b)));
+    const shown = all.slice(-GRID_COLUMNS);
     const rows: GridRow[] = daySlots.map((s) => ({ exerciseKey: s.exerciseKey, slotId: s.id, label: s.label, name: s.name, extra: false, cells: [] }));
     const known = new Set(daySlots.map((s) => s.exerciseKey));
-    for (const s of sessionsByWeek) {
-      for (const l of s ? (logsBySession.get(s.id) ?? []) : []) {
+    for (const s of shown) {
+      for (const l of logsBySession.get(s.id) ?? []) {
         if (known.has(l.exerciseKey)) continue;
         known.add(l.exerciseKey);
         rows.push({ exerciseKey: l.exerciseKey, slotId: null, label: '', name: exercises.get(l.exerciseKey)?.name ?? l.exerciseKey, extra: true, cells: [] });
       }
     }
     for (const row of rows) {
-      row.cells = sessionsByWeek.map((s) => {
-        if (!s) return { session: null, top: null, count: 0, skipped: false, pr: false };
+      row.cells = shown.map((s) => {
         const own = (logsBySession.get(s.id) ?? []).filter((l) => l.exerciseKey === row.exerciseKey);
         const top = topSet(own);
         return {
@@ -91,9 +92,9 @@ export async function loadHistoryGrid(blockStartArg: string | null): Promise<His
         };
       });
     }
-    return { day, rows, sessionsByWeek };
+    return { day, rows, sessions: shown, total: all.length };
   });
-  return { blockStart, blocks, days: out };
+  return { days: out };
 }
 
 export interface SessionListItem {

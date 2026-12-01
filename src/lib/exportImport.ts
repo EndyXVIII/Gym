@@ -1,11 +1,17 @@
 /** Backup: JSON export/import (merge, last write wins) and a CSV of every set for Excel. */
 import { db, SYNCED_TABLES } from './db';
-import { runMigrations } from './migrations';
+import { adaptLegacySlot, runMigrations } from './migrations';
 import { notifyLocalChange } from './repo';
 import { displayReps } from './program';
 import type { SyncFields, SyncedTable } from './types';
 
-export const EXPORT_FORMAT = 1;
+/**
+ * 1: the first backups (a slot had `sets: [weeks 1-3, from week 4]`).
+ * 2: no weeks and no blocks (a slot has one number of `sets`). Same file layout, same ids:
+ *    {app, format, exportedAt, settings, exercises, days, slots, sessions, setLogs, media}.
+ * Both are read; sessions keep their old `week` and `blockStart` fields, nothing is dropped.
+ */
+export const EXPORT_FORMAT = 2;
 
 export type ExportFile = {
   app: 'scheda';
@@ -33,7 +39,10 @@ export interface ImportResult {
 
 export class ImportError extends Error {}
 
-/** Merges a backup: a record is taken only if it's new or newer than mine. */
+/**
+ * Merges a backup: a record is taken only if it's new or newer than mine, matched by id.
+ * Importing the same file again changes nothing, so it can be repeated safely.
+ */
 export async function importBackup(text: string): Promise<ImportResult> {
   let data: Partial<ExportFile>;
   try {
@@ -54,14 +63,16 @@ export async function importBackup(text: string): Promise<ImportResult> {
     const table = db.table(t);
     const existing = (await table.bulkGet(rows.map((r) => r.id))) as (SyncFields | undefined)[];
     const toPut: SyncFields[] = [];
+    // An old backup still has the old slot shape: bring it to the current one on the way in.
+    const prepare = (r: SyncFields): SyncFields => (t === 'slots' ? adaptLegacySlot(strip(r) as unknown as { id: string; sets: unknown; note?: string }) as unknown as SyncFields : strip(r));
     rows.forEach((r, i) => {
       const mine = existing[i];
       if (!mine) {
         result.added += 1;
-        toPut.push({ ...strip(r), _dirty: 1 });
+        toPut.push({ ...prepare(r), _dirty: 1 });
       } else if (Date.parse(r.updatedAt) > Date.parse(mine.updatedAt)) {
         result.updated += 1;
-        toPut.push({ ...strip(r), _dirty: 1 });
+        toPut.push({ ...prepare(r), _dirty: 1 });
       } else {
         result.unchanged += 1;
       }
@@ -69,7 +80,7 @@ export async function importBackup(text: string): Promise<ImportResult> {
     if (toPut.length) await table.bulkPut(toPut);
   }
   if (result.added || result.updated) {
-    await runMigrations(); // an old backup may still have supersets
+    await runMigrations(); // an old backup may still have supersets or the old slot shape
     notifyLocalChange();
   }
   return result;
@@ -104,8 +115,8 @@ export async function buildCsv(): Promise<string> {
     lines.push(
       [
         s.date,
-        s.blockStart,
-        s.week,
+        s.blockStart ?? '',
+        s.week ?? '',
         dayByKey.get(s.dayKey)?.title ?? s.dayKey,
         l.slotId ? (slotById.get(l.slotId)?.label ?? '') : '',
         exByKey.get(l.exerciseKey)?.name ?? l.exerciseKey,

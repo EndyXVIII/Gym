@@ -4,6 +4,7 @@
  */
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { NetworkError, type PushRow, type RemoteAdapter, type RemoteRow } from './sync';
+import { toRemoteError } from './syncErrors';
 
 const URL_ = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim() || '';
 const KEY = ((import.meta.env.VITE_SUPABASE_ANON_KEY ?? import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY) as string | undefined)?.trim() || '';
@@ -46,7 +47,7 @@ function isNetworkError(e: unknown): boolean {
 
 function wrap(e: unknown): Error {
   if (isNetworkError(e)) return new NetworkError(String((e as Error)?.message ?? e));
-  return e instanceof Error ? e : new Error(String((e as { message?: string })?.message ?? e));
+  return toRemoteError(e); // keeps the codes (42501 = my email is not on the allowed list yet)
 }
 
 export const BUCKET = 'media';

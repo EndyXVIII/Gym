@@ -1,4 +1,4 @@
-import { prefillFor, type Performance } from './program';
+import { targetFor, type SetTarget } from './suggestion';
 import type { SetLog } from './types';
 
 export interface SetRowModel {
@@ -17,11 +17,11 @@ export interface SetRowModel {
 
 /**
  * Rows of one exercise in a session: the stored logs (sorted by setIndex) plus
- * planned rows until the working sets reach the planned count. Planned rows
- * take last time's values (set i from last time's set i), or the bottom of the
- * rep range when there is no history.
+ * planned rows until the working sets reach the planned count. A planned row takes the
+ * target of its set from the suggestion (set 3 gets the target of set 3, extra sets copy
+ * the last one), or the bottom of the rep range when there is no history yet.
  */
-export function buildRows(logs: readonly SetLog[], planned: number, last: Performance | null, repsMin: number): SetRowModel[] {
+export function buildRows(logs: readonly SetLog[], planned: number, targets: readonly SetTarget[] | null, repsMin: number): SetRowModel[] {
   const live = logs.filter((l) => !l.deletedAt).sort((a, b) => a.setIndex - b.setIndex || a.id.localeCompare(b.id));
   const working = live.filter((l) => !l.isWarmup).length;
   const missing = Math.max(0, planned - working);
@@ -52,12 +52,12 @@ export function buildRows(logs: readonly SetLog[], planned: number, last: Perfor
   let n = 0;
   for (const r of rows) {
     if (r.isWarmup) continue;
-    const pre = prefillFor(last, n);
+    const target = targetFor(targets, n);
     n += 1;
     r.workingNumber = n;
     if (!r.log) {
-      r.weightKg = pre.weightKg;
-      r.reps = pre.reps ?? (last ? null : repsMin);
+      r.weightKg = target?.weightKg ?? null;
+      r.reps = target ? target.reps : repsMin;
     }
   }
   return rows;

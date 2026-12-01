@@ -7,6 +7,7 @@
  *  4. download bytes of photos I don't have, remove files of deleted ones.
  */
 import { db, getMeta, setMeta, SYNCED_TABLES } from './db';
+import { adaptLegacySlot } from './migrations';
 import { nowISO } from './repo';
 import type { Media, SyncFields, SyncedTable } from './types';
 
@@ -129,7 +130,20 @@ export async function syncOnce(remote: RemoteAdapter): Promise<SyncReport> {
         const data = row.data as unknown as SyncFields;
         if (!data || data.id !== row.id || typeof data.updatedAt !== 'string') return;
         const mine = locals[i];
-        if (!mine || isNewer(data.updatedAt, mine.updatedAt)) apply.push({ ...data, _dirty: 0 });
+        if (mine && !isNewer(data.updatedAt, mine.updatedAt)) return;
+        // An older device may still push the old slot shape (`sets` as a pair). Take it in the
+        // current shape and push that back with a new time, so the server (and the other devices) follow.
+        if (t === 'slots') {
+          const slot = adaptLegacySlot(data as unknown as { id: string; sets: unknown; note?: string }) as unknown as SyncFields;
+          if (slot !== data) {
+            // Newer than what came in (even if that device's clock runs ahead), so the server accepts it.
+            const stamp = nowISO();
+            const updatedAt = Date.parse(stamp) > Date.parse(data.updatedAt) ? stamp : new Date(Date.parse(data.updatedAt) + 1).toISOString();
+            apply.push({ ...slot, updatedAt, _dirty: 1 });
+            return;
+          }
+        }
+        apply.push({ ...data, _dirty: 0 });
       });
       if (apply.length) await table.bulkPut(apply);
       report.pulled += apply.length;

@@ -111,7 +111,7 @@ export async function addSlot(dayKey: string, exercise: Exercise): Promise<Slot>
       label: String(slots.length + 1),
       exerciseKey: exercise.key,
       name: exercise.name,
-      sets: [3, 3],
+      sets: 3,
       reps: '8-12',
       repsMin: 8,
       repsMax: 12,
