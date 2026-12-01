@@ -24,11 +24,11 @@ const PLACEHOLDER_EMAIL = /@([a-z0-9-]+\.)*(example\.(com|org|net)|users\.norepl
 const JWT = /eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g;
 const RULES = [
   { rule: 'chiave Supabase sb_secret_', re: /sb_secret_[A-Za-z0-9_-]{8,}/g },
-  { rule: 'chiave Supabase sb_publishable_ (va nella variabile, non nel codice)', re: /sb_publishable_[A-Za-z0-9_-]{8,}/g },
+  { rule: 'chiave Supabase sb_publishable_ (va nella variabile, non nel codice)', re: /sb_publishable_[A-Za-z0-9_-]{8,}/g, repoOnly: true },
   { rule: 'chiave service_role assegnata', re: /SERVICE_ROLE[A-Z_]*\s*[:=]\s*['"]?[A-Za-z0-9._-]{16,}/g },
   { rule: 'indirizzo di database con password', re: /postgres(?:ql)?:\/\/[^\s:@/]+:[^\s@/]+@/g },
   { rule: 'chiave privata', re: /-----BEGIN [A-Z ]*PRIVATE KEY-----/g },
-  { rule: 'URL di un progetto Supabase vero (va nella variabile VITE_SUPABASE_URL)', re: /https:\/\/[a-z0-9]{20}\.supabase\.co/g },
+  { rule: 'URL di un progetto Supabase vero (va nella variabile VITE_SUPABASE_URL)', re: /https:\/\/[a-z0-9]{20}\.supabase\.co/g, repoOnly: true },
 ];
 const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g;
 
@@ -62,7 +62,8 @@ export function findSecrets(text, file, { dist = false } = {}) {
       if (dist && role === 'anon') continue; // the public key, made to be in the client
       found.push({ rule: dist ? `chiave con ruolo «${role ?? 'sconosciuto'}» nel sito pubblicato (nel client può esserci solo la chiave anon)` : 'chiave o token (JWT): vanno nelle variabili d’ambiente', line: i + 1, excerpt: `${m[0].slice(0, 6)}…(${m[0].length} caratteri)` });
     }
-    for (const { rule, re } of RULES) {
+    for (const { rule, re, repoOnly } of RULES) {
+      if (dist && repoOnly) continue; // the public key and the project URL are meant to be in the built site
       for (const m of line.matchAll(re)) found.push({ rule, line: i + 1, excerpt: `${m[0].slice(0, 8)}…` });
     }
     for (const m of line.matchAll(EMAIL)) {

@@ -20,6 +20,12 @@ describe('check-secrets', () => {
     expect(findSecrets(`var k="${jwt('weird')}"`, 'dist/a.js', { dist: true })).toHaveLength(1);
   });
 
+  it('in the built site the publishable key and the project URL are fine', () => {
+    const text = `x="${'sb_publishable_'}abcdefghijkl1234";u="https://${'abcdefghijklmnopqrst'}.supabase.co"`;
+    expect(findSecrets(text, 'dist/a.js', { dist: true })).toHaveLength(0);
+    expect(findSecrets(text, 'src/a.ts')).toHaveLength(2);
+  });
+
   it('finds the other kinds of secret', () => {
     expect(findSecrets(`x = "${'sb_secret_'}abcdefghijkl1234"`, 'a.ts')).toHaveLength(1);
     expect(findSecrets(`SUPABASE_SERVICE_ROLE_KEY=${'abcdefghijklmnop1234'}`, 'a.env')).toHaveLength(1);
